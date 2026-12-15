@@ -728,7 +728,7 @@ fun VideoPlayerOverlay(
                                         val res = MediaStoreSaver.saveVideoToGallery(context, okHttpClient, activeVideoUrl)
                                         snackbarHostState.showSnackbar(
                                             res.fold(
-                                                onSuccess = { "视频已保存至 Movies/ShareMedia ($it)" },
+                                                onSuccess = { "视频已保存至 Movies/FolioMedia ($it)" },
                                                 onFailure = { "保存失败：${it.message}" },
                                             ),
                                         )

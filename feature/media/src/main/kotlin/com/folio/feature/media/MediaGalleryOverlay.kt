@@ -275,7 +275,7 @@ fun MediaGalleryOverlay(
                                             if (res.isSuccess) savedCount++
                                         }
                                         isWorking = false
-                                        snackbarHostState.showSnackbar("已保存全部 $savedCount/${items.size} 项至相册 ShareMedia")
+                                        snackbarHostState.showSnackbar("已保存全部 $savedCount/${items.size} 项至相册 FolioMedia")
                                     }
                                 }
                                 .padding(horizontal = 12.dp, vertical = 7.dp),
@@ -307,7 +307,7 @@ fun MediaGalleryOverlay(
                                 isWorking = false
                                 snackbarHostState.showSnackbar(
                                     res.fold(
-                                        onSuccess = { name -> "已保存原图至相册 ShareMedia ($name)" },
+                                        onSuccess = { name -> "已保存原图至相册 FolioMedia ($name)" },
                                         onFailure = { err -> "保存失败：${err.message}" },
                                     ),
                                 )
@@ -391,8 +391,8 @@ fun MediaGalleryOverlay(
                             title = when (target.type) {
                                 WeiboMediaType.LIVE_PHOTO -> "保存实况照片（静态原图）"
                                 WeiboMediaType.GIF -> "保存 GIF 动图至相册"
-                                WeiboMediaType.VIDEO -> "保存视频至 Movies/ShareMedia"
-                                WeiboMediaType.IMAGE -> "保存原图至 Pictures/ShareMedia"
+                                WeiboMediaType.VIDEO -> "保存视频至 Movies/FolioMedia"
+                                WeiboMediaType.IMAGE -> "保存原图至 Pictures/FolioMedia"
                             },
                             leadingIcon = Icons.Rounded.Download,
                             showChevron = false,
@@ -405,7 +405,7 @@ fun MediaGalleryOverlay(
                                     isWorking = false
                                     snackbarHostState.showSnackbar(
                                         res.fold(
-                                            onSuccess = { "已保存至相册 ShareMedia ($it)" },
+                                            onSuccess = { "已保存至相册 FolioMedia ($it)" },
                                             onFailure = { "保存失败：${it.message}" },
                                         ),
                                     )
@@ -415,7 +415,7 @@ fun MediaGalleryOverlay(
                         if (hasLiveVideo) {
                             FolioGroupedRow(
                                 title = "保存实况动态视频 (MP4)",
-                                subtitle = "以安卓兼容视频保存至 Movies/ShareMedia",
+                                subtitle = "以安卓兼容视频保存至 Movies/FolioMedia",
                                 leadingIcon = Icons.Rounded.MotionPhotosOn,
                                 showChevron = false,
                                 onClick = {
@@ -910,26 +910,11 @@ private suspend fun saveMediaItem(
             MediaStoreSaver.saveVideoToGallery(context, okHttpClient, item.videoUrl!!)
         item.type == WeiboMediaType.LIVE_PHOTO && !forceStaticImage && !item.videoUrl.isNullOrBlank() ->
             MediaStoreSaver.saveVideoToGallery(context, okHttpClient, item.videoUrl!!, "Folio_Live")
-        else -> {
-            val primary = item.originalUrl.ifBlank { item.largeUrl }
-            val first = MediaStoreSaver.saveImageToGallery(
-                context = context,
-                okHttpClient = okHttpClient,
-                url = primary,
-                isGif = item.type == WeiboMediaType.GIF,
-            )
-            // `oslarge` may 404 for some uploads; fall back to the large version rather than failing.
-            if (first.isFailure && item.largeUrl.isNotBlank() && item.largeUrl != primary) {
-                MediaStoreSaver.saveImageToGallery(
-                    context = context,
-                    okHttpClient = okHttpClient,
-                    url = item.largeUrl,
-                    isGif = item.type == WeiboMediaType.GIF,
-                )
-            } else {
-                first
-            }
-        }
+        else -> MediaStoreSaver.saveOriginalImageToGallery(
+            context = context,
+            okHttpClient = okHttpClient,
+            item = item,
+        )
     }
 }
 

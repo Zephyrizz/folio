@@ -201,7 +201,7 @@ class WeiboNetworkClient(
                 if (preferWebAjax) {
                     val ajaxPrimary = executeGuarded(
                         call = { webAjaxApi.getFriendsTimeline(maxId = maxId) },
-                        parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root) },
+                        parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root, excludeUserActivity = true) },
                     )
                     if (ajaxPrimary is NetworkResult.Success && ajaxPrimary.data.statuses.isNotEmpty()) {
                         return ajaxPrimary
@@ -213,7 +213,7 @@ class WeiboNetworkClient(
                     }
                     val mobileFallback = executeGuarded(
                         call = { mobileApi.getFriendsTimeline(maxId = maxId) },
-                        parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root) },
+                        parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root, excludeUserActivity = true) },
                     )
                     if (mobileFallback is NetworkResult.Success || ajaxPrimary !is NetworkResult.Success) {
                         mobileFallback
@@ -223,7 +223,7 @@ class WeiboNetworkClient(
                 } else {
                     val primary = executeGuarded(
                         call = { mobileApi.getFriendsTimeline(maxId = maxId) },
-                        parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root) },
+                        parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root, excludeUserActivity = true) },
                     )
                     if (primary is NetworkResult.Success) {
                         primary
@@ -234,7 +234,7 @@ class WeiboNetworkClient(
                     } else {
                         executeGuarded(
                             call = { webAjaxApi.getFriendsTimeline(maxId = maxId) },
-                            parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root) },
+                            parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root, excludeUserActivity = true) },
                         )
                     }
                 }
@@ -243,19 +243,19 @@ class WeiboNetworkClient(
             TimelineGroupType.UNREAD -> {
                 val unreadRes = executeGuarded(
                     call = { webAjaxApi.getUnreadFriendsTimeline(maxId = maxId) },
-                    parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root) },
+                    parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root, excludeUserActivity = true) },
                 )
                 if (unreadRes is NetworkResult.Success) unreadRes
                 else executeGuarded(
                     call = { webAjaxApi.getFriendsTimeline(maxId = maxId) },
-                    parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root) },
+                    parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root, excludeUserActivity = true) },
                 )
             }
 
             TimelineGroupType.CUSTOM -> {
                 executeGuarded(
                     call = { webAjaxApi.getGroupTimeline(listId = group.gid, maxId = maxId) },
-                    parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root) },
+                    parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root, excludeUserActivity = true) },
                 )
             }
 
@@ -1740,7 +1740,7 @@ class WeiboNetworkClient(
             notifyOnExpired = false,
             call = { webAjaxApi.getUserStatuses(uid = uid, page = page, feature = filter.weiboFeature) },
             parser = { root, _ ->
-                val parsed = WeiboJsonParser.parseTimelinePage(root)
+                val parsed = WeiboJsonParser.parseTimelinePage(root, excludeUserActivity = true)
                 parsed.copy(
                     nextMaxId = (page + 1).toString(),
                     hasMore = parsed.statuses.isNotEmpty(),
@@ -1754,7 +1754,7 @@ class WeiboNetworkClient(
             notifyOnExpired = false,
             call = { mobileApi.getContainerIndex(containerId = "107603$uid", page = page) },
             parser = { root, _ ->
-                val parsed = WeiboJsonParser.parseTimelinePage(root)
+                val parsed = WeiboJsonParser.parseTimelinePage(root, excludeUserActivity = true)
                 val filtered = when (filter) {
                     ProfileStatusFilter.ALL -> parsed.statuses
                     ProfileStatusFilter.ORIGINAL -> parsed.statuses.filter { it.retweetedStatus == null }

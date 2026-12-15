@@ -115,7 +115,11 @@ data class WeiboStatus(
     val isTop: Boolean = false,
     val visibleType: Int = 0,
     val links: List<WeiboLinkItem> = emptyList(),
-)
+    val activityTitle: String? = null,
+) {
+    val isUserActivity: Boolean
+        get() = !activityTitle.isNullOrBlank()
+}
 
 enum class TimelineGroupType {
     ALL_FRIENDS,

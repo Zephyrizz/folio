@@ -768,7 +768,7 @@ fun LongImagePreviewDialog(
                         val res = MediaStoreSaver.saveBitmapToGallery(context, bitmap)
                         onToast(
                             res.fold(
-                                onSuccess = { "长图卡片已保存至 Pictures/ShareMedia" },
+                                onSuccess = { "长图卡片已保存至 Pictures/FolioMedia" },
                                 onFailure = { "保存失败：${it.message}" },
                             ),
                         )

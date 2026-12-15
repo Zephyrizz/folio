@@ -45,8 +45,28 @@ object WeiboJsonParser {
     )
     private val imgSrcRegex = Regex("""<img[^>]+(?:data-src|src)=["']([^"']+)["'][^>]*>""", RegexOption.IGNORE_CASE)
     private val titleTagRegex = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val userActivityKeywords = listOf(
+        "赞过", "赞了", "点赞",
+        "评论过", "评论了", "回复过", "回复了",
+        "关注了", "也关注", "好友关注", "新关注",
+        "收藏过", "收藏了",
+    )
 
-    fun parseTimelinePage(root: JsonObject): TimelinePageResult {
+    fun isUserActivityTitle(title: String?): Boolean {
+        val clean = title?.trim().orEmpty()
+        if (clean.isBlank()) return false
+        if (clean == "置顶" || clean == "置顶微博" || clean.contains("已编辑") ||
+            clean == "公开" || clean == "好友圈" || clean == "仅自己可见" || clean == "粉丝可见"
+        ) {
+            return false
+        }
+        return userActivityKeywords.any { clean.contains(it) }
+    }
+
+    fun parseTimelinePage(
+        root: JsonObject,
+        excludeUserActivity: Boolean = false,
+    ): TimelinePageResult {
         val dataObj = root["data"] as? JsonObject
         val statusObjects = mutableListOf<JsonObject>()
 
@@ -72,7 +92,7 @@ object WeiboJsonParser {
             appendStatuses(dataObj["data"] as? JsonArray)
         }
 
-        val statuses = statusObjects.mapNotNull(::parseStatus).distinctBy { it.mid }
+        val rawStatuses = statusObjects.mapNotNull(::parseStatus).distinctBy { it.mid }
 
         val nextMaxId = root.str("max_id_str")
             ?: root.str("max_id")
@@ -80,9 +100,14 @@ object WeiboJsonParser {
             ?: dataObj?.str("max_id")
             ?: dataObj?.str("since_id")
             ?: (dataObj?.get("cardlistInfo") as? JsonObject)?.str("since_id")
-            ?: statuses.lastOrNull()?.mid
+            ?: rawStatuses.lastOrNull()?.mid
 
-        val hasMore = statuses.isNotEmpty() && (!nextMaxId.isNullOrBlank() && nextMaxId != "0")
+        val statuses = if (excludeUserActivity) {
+            rawStatuses.filterNot { it.isUserActivity }
+        } else {
+            rawStatuses
+        }
+        val hasMore = rawStatuses.isNotEmpty() && (!nextMaxId.isNullOrBlank() && nextMaxId != "0")
         return TimelinePageResult(
             statuses = statuses,
             nextMaxId = nextMaxId,
@@ -250,6 +275,10 @@ object WeiboJsonParser {
         val statusTitle = (obj["status_title"] as? JsonObject)?.str("text")
             ?: (obj["title"] as? JsonObject)?.str("text")
             ?: obj.str("title")
+        val titleSourceName = (obj["title_source"] as? JsonObject)?.str("name")
+        val activityTitle = listOfNotNull(statusTitle, titleSourceName)
+            .firstOrNull { isUserActivityTitle(it) }
+            ?.trim()
         val isEdited = editCount > 0 || !editAt.isNullOrBlank() || (statusTitle?.contains("已编辑") == true)
 
         val retweetObj = obj["retweeted_status"] as? JsonObject
@@ -375,6 +404,7 @@ object WeiboJsonParser {
             isTop = isTop,
             visibleType = visibleType,
             links = links,
+            activityTitle = activityTitle,
         )
     }
 
@@ -742,6 +772,7 @@ object WeiboJsonParser {
     private fun parsePicObject(id: String, obj: JsonObject, typeHint: String): WeiboMediaItem? {
         val bmiddle = (obj["bmiddle"] as? JsonObject)?.str("url")
         val largeObj = obj["large"] as? JsonObject
+        val mw2000Obj = obj["mw2000"] as? JsonObject
         val originalObj = obj["original"] as? JsonObject
         val largestObj = obj["largest"] as? JsonObject
         val thumb = ensureHttps(
@@ -752,7 +783,8 @@ object WeiboJsonParser {
                 ?: "",
         )
         val high = ensureHttps(
-            largeObj?.str("url")
+            mw2000Obj?.str("url")
+                ?: largeObj?.str("url")
                 ?: originalObj?.str("url")
                 ?: largestObj?.str("url")
                 ?: obj.str("url")
@@ -760,6 +792,7 @@ object WeiboJsonParser {
         )
         val original = ensureHttps(
             largestObj?.str("url")
+                ?: mw2000Obj?.str("url")
                 ?: originalObj?.str("url")
                 ?: high,
         )

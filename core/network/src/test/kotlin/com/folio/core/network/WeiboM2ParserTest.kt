@@ -769,4 +769,90 @@ class WeiboM2ParserTest {
         assertEquals(WeiboMediaType.VIDEO, dedupedStatus.mediaItems[0].type)
         assertEquals("https://wx1.sinaimg.cn/orj480/samecover.jpg", dedupedStatus.mediaItems[0].thumbnailUrl)
     }
+
+    @Test
+    fun `pic_infos prefers largest and mw2000 over orj960 large bucket`() {
+        val jsonText = """
+            {
+              "ok": 1,
+              "data": {
+                "idstr": "pic_orig_1",
+                "mid": "pic_orig_1",
+                "text_raw": "原图档位优先级测试",
+                "user": { "idstr": "1", "screen_name": "摄影师" },
+                "pic_ids": ["p100"],
+                "pic_infos": {
+                  "p100": {
+                    "bmiddle": { "url": "//wx1.sinaimg.cn/orj360/p100.jpg" },
+                    "large": { "url": "//wx1.sinaimg.cn/orj960/p100.jpg" },
+                    "mw2000": { "url": "//wx1.sinaimg.cn/mw2000/p100.jpg" },
+                    "largest": { "url": "//wx1.sinaimg.cn/large/p100.jpg" }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val status = WeiboJsonParser.parseStatusDetail(Json.parseToJsonElement(jsonText).jsonObject)!!
+        val media = status.mediaItems.first()
+        assertEquals("https://wx1.sinaimg.cn/mw2000/p100.jpg", media.largeUrl)
+        assertEquals("https://wx1.sinaimg.cn/oslarge/p100.jpg", media.originalUrl)
+    }
+
+    @Test
+    fun `parseTimelinePage filters user activity posts while preserving normal posts and cursor`() {
+        val jsonText = """
+            {
+              "ok": 1,
+              "statuses": [
+                {
+                  "idstr": "1001",
+                  "mid": "1001",
+                  "text_raw": "好友A赞过的微博正文",
+                  "title": { "text": "好友A 赞过的微博" },
+                  "user": { "idstr": "1", "screen_name": "原博主" }
+                },
+                {
+                  "idstr": "1002",
+                  "mid": "1002",
+                  "text_raw": "普通原创微博，正文里提到了赞了这两个字",
+                  "title": { "text": "已编辑" },
+                  "edit_count": 1,
+                  "user": { "idstr": "2", "screen_name": "博主B" }
+                },
+                {
+                  "idstr": "1003",
+                  "mid": "1003",
+                  "text_raw": "置顶微博内容",
+                  "title": { "text": "置顶" },
+                  "mblogtype": 2,
+                  "user": { "idstr": "3", "screen_name": "博主C" }
+                },
+                {
+                  "idstr": "1004",
+                  "mid": "1004",
+                  "text_raw": "被评论的微博",
+                  "status_title": { "text": "好友B 评论了这条微博" },
+                  "user": { "idstr": "4", "screen_name": "博主D" }
+                },
+                {
+                  "idstr": "1005",
+                  "mid": "1005",
+                  "text_raw": "新关注推荐",
+                  "title": { "text": "好友C 关注了 博主E" },
+                  "user": { "idstr": "5", "screen_name": "博主E" }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val root = Json.parseToJsonElement(jsonText).jsonObject
+        val filteredPage = WeiboJsonParser.parseTimelinePage(root, excludeUserActivity = true)
+        assertEquals(listOf("1002", "1003"), filteredPage.statuses.map { it.mid })
+        assertEquals("1005", filteredPage.nextMaxId)
+        assertTrue(filteredPage.hasMore)
+
+        val unfilteredPage = WeiboJsonParser.parseTimelinePage(root, excludeUserActivity = false)
+        assertEquals(5, unfilteredPage.statuses.size)
+    }
 }

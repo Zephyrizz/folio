@@ -1,41 +1,41 @@
 # Folio
 
-极简、现代化的第三方微博 Android 客户端（包名：`com.folio.android`）。
+一款极简、流畅、专注阅读体验的第三方微博 Android 客户端。
 
-- **当前版本**：`0.6.4`（`versionCode = 16`）
-- **平台兼容**：Android 16 (API 36) 合规（`minSdk = 28`、`targetSdk = 36`、`compileSdk = 36`），支持 16 KB 页面对齐、Edge-to-Edge、预测性返回（Predictive Back）以及平板/大屏双栏自适应布局。
-- **发布特性**：`release` 构建启用完整 R8 代码瘦身、资源裁剪与 DEX ZIP 压缩（同时保持原生 `.so` 未压缩以符合 16 KB 对齐）；内置基于 GitHub Releases 的版本更新检测（可在设置页开关或手动检查）。
+## 主要特色
 
-## 模块结构
+- **清爽阅读**：纯净画廊式排版，无开屏与信息流广告；支持日/夜间模式、多款主题点缀色、字号行距自定义，以及本地关键词与用户屏蔽。
+- **顺手交互**：支持多账号切换、关注分组浏览、评论楼中楼与编辑记录查看，并适配折叠屏与平板双栏布局。
+- **看图与视频**：支持多图与 GIF 浏览、一键保存全部原图、实况图（Live Photo）在线播放、长图高清查看，以及视频高清播放与画中画模式。
+- **创作与发现**：支持多图与视频发博、草稿箱、定时发布，涵盖消息通知、搜索、个人主页与扫一扫。
+- **轻量与便携**：安装包小巧精简，支持使用自定义口令加密导出/还原个人偏好与黑名单，并内置新版本更新提醒。
 
-- `app/` — 主应用壳与入口（`:app`）
-- `core/` — 基础核心模块：
-  - `:core:ui`
-  - `:core:network`
-  - `:core:database`
-- `feature/` — 业务功能模块：
-  - `:feature:auth`
-  - `:feature:timeline`
-  - `:feature:media`
-  - `:feature:composer`
-  - `:feature:discovery`
-  - `:feature:settings`
+## 后续计划
 
-## 构建与测试
+Folio 会持续保持极简定位，不做冗余的周边模块，以下能力正按接口兼容性逐步推进与完善：
 
-构建前请确保本机已配置 **JDK 17+** 与 **Android SDK 36**（`compileSdk = 36`），然后在仓库根目录执行：
+- [ ] 超话完整支持（列表、主页浏览、签到与发帖适配）
+- [ ] 关注分组管理（新建、编辑与排序分组）
+- [ ] 微博投票卡片展示与投票
+- [ ] 用户动态（TA 点赞 / 评论 / 关注展示）与发博/主页细节完善
+- [ ] 私信 / 私聊功能（V2 规划）
 
-- **Windows**:
-  ```powershell
-  .\gradlew.bat testDebugUnitTest :app:assembleDebug
-  ```
-- **macOS / Linux**:
-  ```bash
-  ./gradlew testDebugUnitTest :app:assembleDebug
-  ```
+## 下载与安装
 
-> 注：仓库内未包含发布签名密钥。外部开发者可直接编译 `debug` 版或通过本地 `keystore.properties` / 环境变量配置正式签名打包 `release` 版。
+请前往右侧 [Releases](https://github.com/Zephyrizz/folio/releases) 页面下载最新版本的 APK 安装包即可使用（支持 Android 9 及以上系统，已适配 Android 16）。
 
-## 说明
+> 当前处于持续迭代阶段，欢迎在 Issues 中反馈问题或提出建议。
 
-本项目为独立第三方开源客户端，与新浪微博官方无任何隶属或合作关系。
+## 自行编译
+
+如需本地构建，配置好 JDK 17 与 Android SDK 后，在仓库根目录运行：
+
+```bash
+./gradlew :app:assembleDebug
+```
+
+Windows 用户请使用 `.\gradlew.bat :app:assembleDebug`。
+
+## 免责声明
+
+本项目为独立第三方开源客户端，与新浪微博官方无任何隶属或合作关系，仅供学习与交流使用。
