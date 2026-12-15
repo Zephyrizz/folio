@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -116,6 +117,8 @@ data class FolioUserPreferences(
     val lastNotifiedUnreadFingerprint: String = "",
     val drawerItems: List<DrawerItemConfig> = defaultDrawerItems(),
     val mineMenuItems: List<MineMenuItemConfig> = defaultMineMenuItems(),
+    val autoCheckUpdatesEnabled: Boolean = true,
+    val lastUpdateCheckAtMillis: Long = 0L,
 ) {
     companion object {
         fun defaultMineMenuItems(): List<MineMenuItemConfig> = listOf(
@@ -247,6 +250,8 @@ class FolioPreferencesRepository(
             lastNotifiedUnreadFingerprint = prefs[KEY_LAST_NOTIFIED_UNREAD] ?: "",
             drawerItems = drawerItems,
             mineMenuItems = mineMenuItems,
+            autoCheckUpdatesEnabled = prefs[KEY_AUTO_CHECK_UPDATES] ?: true,
+            lastUpdateCheckAtMillis = prefs[KEY_LAST_UPDATE_CHECK_MS] ?: 0L,
         )
     }
 
@@ -401,6 +406,14 @@ class FolioPreferencesRepository(
         context.folioDataStore.edit { it[KEY_MINE_MENU_ITEMS_JSON] = json.encodeToString(normalized) }
     }
 
+    suspend fun setAutoCheckUpdatesEnabled(enabled: Boolean) {
+        context.folioDataStore.edit { it[KEY_AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    suspend fun setLastUpdateCheckAtMillis(timestampMillis: Long) {
+        context.folioDataStore.edit { it[KEY_LAST_UPDATE_CHECK_MS] = timestampMillis }
+    }
+
     suspend fun restoreFromBackup(snapshot: FolioBackupPreferences) {
         val themeMode = runCatching { ThemeMode.valueOf(snapshot.themeMode) }.getOrDefault(ThemeMode.SYSTEM)
         val accentPreset = runCatching { AccentPreset.valueOf(snapshot.accentPreset) }.getOrDefault(AccentPreset.CLASSIC_GALLERY)
@@ -438,6 +451,7 @@ class FolioPreferencesRepository(
             prefs[KEY_BROWSER_TEXT_ZOOM] = snapshot.browserTextZoom.coerceIn(85, 130)
             prefs[KEY_STATUS_FONT_SIZE_SP] = snapshot.statusFontSizeSp.coerceIn(13, 22)
             prefs[KEY_MINE_MENU_ITEMS_JSON] = json.encodeToString(normalizedMine)
+            prefs[KEY_AUTO_CHECK_UPDATES] = snapshot.autoCheckUpdatesEnabled
         }
     }
 
@@ -475,5 +489,7 @@ class FolioPreferencesRepository(
         private val KEY_BROWSER_TEXT_ZOOM = intPreferencesKey("browser_text_zoom")
         private val KEY_STATUS_FONT_SIZE_SP = intPreferencesKey("status_font_size_sp")
         private val KEY_LAST_NOTIFIED_UNREAD = stringPreferencesKey("last_notified_unread_fingerprint")
+        private val KEY_AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates_enabled")
+        private val KEY_LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_at_millis")
     }
 }

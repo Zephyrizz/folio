@@ -32,8 +32,19 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -58,6 +69,8 @@ import com.folio.core.database.FolioConfigBackup
 import com.folio.core.database.FolioUserPreferences
 import com.folio.core.database.ThemeMode
 import com.folio.core.database.TimeFormatMode
+import com.folio.core.network.AppUpdateCheckResult
+import com.folio.core.network.AppUpdateInfo
 import com.folio.core.network.NetworkResult
 import com.folio.core.network.FolioDeepLink
 import com.folio.core.network.WeiboDeepLinkParser
@@ -117,8 +130,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -267,6 +282,33 @@ class MainActivity : ComponentActivity() {
             var showDraftBox by remember { mutableStateOf(false) }
             var pendingBackupExportContent by remember { mutableStateOf<String?>(null) }
             var pendingBackupImportText by remember { mutableStateOf<String?>(null) }
+            var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+            var isCheckingUpdate by remember { mutableStateOf(false) }
+            var updateStatusText by remember { mutableStateOf<String?>(null) }
+
+            LaunchedEffect(Unit) {
+                delay(2500L)
+                val currentPrefs = appContainer.preferencesRepository.preferences.first()
+                val now = System.currentTimeMillis()
+                val checkIntervalMs = 24L * 60L * 60L * 1000L
+                if (currentPrefs.autoCheckUpdatesEnabled &&
+                    now - currentPrefs.lastUpdateCheckAtMillis >= checkIntervalMs
+                ) {
+                    when (val result = appContainer.updateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)) {
+                        is AppUpdateCheckResult.UpdateAvailable -> {
+                            appContainer.preferencesRepository.setLastUpdateCheckAtMillis(now)
+                            availableUpdate = result.info
+                            updateStatusText = "发现新版本 ${result.info.latestVersion}"
+                        }
+                        is AppUpdateCheckResult.UpToDate -> {
+                            appContainer.preferencesRepository.setLastUpdateCheckAtMillis(now)
+                        }
+                        is AppUpdateCheckResult.Failed -> {
+                            // Keep silent on background startup check failures.
+                        }
+                    }
+                }
+            }
 
             val exportBackupLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
@@ -1230,6 +1272,39 @@ class MainActivity : ComponentActivity() {
                                 onRequestImportBackup = {
                                     importBackupLauncher.launch(arrayOf("*/*"))
                                 },
+                                onAutoCheckUpdatesChange = { enabled ->
+                                    scope.launch {
+                                        appContainer.preferencesRepository.setAutoCheckUpdatesEnabled(enabled)
+                                    }
+                                },
+                                isCheckingUpdate = isCheckingUpdate,
+                                updateStatusText = updateStatusText,
+                                onCheckUpdateNow = {
+                                    if (!isCheckingUpdate) {
+                                        scope.launch {
+                                            isCheckingUpdate = true
+                                            val result = appContainer.updateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
+                                            isCheckingUpdate = false
+                                            when (result) {
+                                                is AppUpdateCheckResult.UpdateAvailable -> {
+                                                    appContainer.preferencesRepository.setLastUpdateCheckAtMillis(System.currentTimeMillis())
+                                                    availableUpdate = result.info
+                                                    updateStatusText = "发现新版本 ${result.info.latestVersion}"
+                                                }
+                                                is AppUpdateCheckResult.UpToDate -> {
+                                                    appContainer.preferencesRepository.setLastUpdateCheckAtMillis(System.currentTimeMillis())
+                                                    val msg = "当前已是最新版本 (${BuildConfig.VERSION_NAME})"
+                                                    updateStatusText = msg
+                                                    timelineViewModel.notifyMessage(msg)
+                                                }
+                                                is AppUpdateCheckResult.Failed -> {
+                                                    updateStatusText = result.message
+                                                    timelineViewModel.notifyMessage(result.message)
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
                             )
                         }
 
@@ -1437,6 +1512,74 @@ class MainActivity : ComponentActivity() {
                                 timelineViewModel.openWebLogin(WebLoginMode.REAUTH)
                             },
                         )
+
+                        availableUpdate?.let { update ->
+                            val tokens = FolioDesign.tokens
+                            AlertDialog(
+                                onDismissRequest = { availableUpdate = null },
+                                containerColor = tokens.canvas,
+                                title = {
+                                    Text(
+                                        text = "发现新版本 v${update.latestVersion}",
+                                        color = tokens.inkPrimary,
+                                    )
+                                },
+                                text = {
+                                    Column(
+                                        modifier = Modifier
+                                            .heightIn(max = 280.dp)
+                                            .verticalScroll(rememberScrollState()),
+                                    ) {
+                                        Text(
+                                            text = "当前版本：v${BuildConfig.VERSION_NAME}",
+                                            color = tokens.inkSecondary,
+                                        )
+                                        if (update.releaseTitle.isNotBlank() &&
+                                            !update.releaseTitle.equals(update.latestVersion, ignoreCase = true) &&
+                                            !update.releaseTitle.equals("v${update.latestVersion}", ignoreCase = true)
+                                        ) {
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(
+                                                text = update.releaseTitle,
+                                                color = tokens.inkPrimary,
+                                            )
+                                        }
+                                        Spacer(Modifier.height(10.dp))
+                                        Text(
+                                            text = update.releaseNotes.ifBlank {
+                                                "本次更新包含体验优化与问题修复，请前往 GitHub Releases 查看并下载安装。"
+                                            },
+                                            color = tokens.inkPrimary,
+                                        )
+                                    }
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            availableUpdate = null
+                                            val openResult = runCatching {
+                                                startActivity(
+                                                    Intent(Intent.ACTION_VIEW, Uri.parse(update.releasePageUrl)),
+                                                )
+                                            }
+                                            if (openResult.isFailure) {
+                                                timelineViewModel.notifyMessage("无法打开浏览器")
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = tokens.accent,
+                                        ),
+                                    ) {
+                                        Text("前往下载")
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { availableUpdate = null }) {
+                                        Text("稍后再说", color = tokens.inkSecondary)
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }

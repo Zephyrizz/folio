@@ -10,6 +10,7 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.folio.core.database.FolioDatabase
 import com.folio.core.database.FolioPreferencesRepository
 import com.folio.core.database.TinkAndroidKeystoreCipher
+import com.folio.core.network.GitHubAppUpdateChecker
 import com.folio.core.network.NetworkConnectivityMonitor
 import com.folio.core.network.RiskControlCoordinator
 import com.folio.core.network.SessionExpiredCoordinator
@@ -40,6 +41,7 @@ class FolioAppContainer(context: Context) {
     val sessionExpiredCoordinator = SessionExpiredCoordinator()
     val connectivityMonitor = NetworkConnectivityMonitor(appContext)
     val videoPipBridge = VideoPipBridge()
+    val updateChecker = GitHubAppUpdateChecker()
 
     val networkClient = WeiboNetworkClient(
         sessionStore = sessionStore,

@@ -39,7 +39,9 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
@@ -131,6 +133,10 @@ fun SettingsScreen(
     onClearCache: suspend () -> Long,
     onRequestExportBackup: (passphrase: String) -> Unit,
     onRequestImportBackup: () -> Unit,
+    onAutoCheckUpdatesChange: (Boolean) -> Unit = {},
+    isCheckingUpdate: Boolean = false,
+    updateStatusText: String? = null,
+    onCheckUpdateNow: () -> Unit = {},
 ) {
     val tokens = FolioDesign.tokens
     val haptics = rememberFolioHaptics()
@@ -834,6 +840,28 @@ fun SettingsScreen(
                             subtitle = "从 .foliobackup（兼容旧版 .snextbackup）文件还原换机或重装前的配置",
                             leadingIcon = Icons.Rounded.Download,
                             onClick = onRequestImportBackup,
+                        )
+                        FolioGroupedRow(
+                            title = "自动检查更新",
+                            subtitle = "启动时每 24 小时静默检查一次 GitHub 新版本",
+                            leadingIcon = Icons.Rounded.Update,
+                            showChevron = false,
+                            trailingContent = {
+                                FolioSwitch(
+                                    checked = preferences.autoCheckUpdatesEnabled,
+                                    onCheckedChange = onAutoCheckUpdatesChange,
+                                )
+                            },
+                        )
+                        FolioGroupedRow(
+                            title = "检查更新",
+                            subtitle = if (isCheckingUpdate) {
+                                "正在检查 GitHub 最新版本…"
+                            } else {
+                                updateStatusText ?: "当前版本 $appVersionName · 点击检查新版本"
+                            },
+                            leadingIcon = Icons.Rounded.SystemUpdateAlt,
+                            onClick = if (!isCheckingUpdate) onCheckUpdateNow else null,
                         )
                         FolioGroupedRow(
                             title = "关于 Folio",

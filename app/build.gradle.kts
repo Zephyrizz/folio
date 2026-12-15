@@ -1,8 +1,45 @@
-﻿plugins {
+﻿import java.io.FileInputStream
+import java.util.Properties
+
+plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
+
+val releaseKeystoreProps = Properties().apply {
+    val externalProps = rootProject.file("../keystore/keystore.properties")
+    val localProps = rootProject.file("keystore.properties")
+    val propsFile = when {
+        externalProps.exists() -> externalProps
+        localProps.exists() -> localProps
+        else -> null
+    }
+    if (propsFile != null) {
+        FileInputStream(propsFile).use { load(it) }
+    }
+}
+
+val resolvedStorePath = System.getenv("FOLIO_KEYSTORE_PATH")
+    ?.takeIf { it.isNotBlank() }
+    ?: releaseKeystoreProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+val resolvedStorePassword = System.getenv("FOLIO_KEYSTORE_PASSWORD")
+    ?.takeIf { it.isNotBlank() }
+    ?: releaseKeystoreProps.getProperty("storePassword")?.takeIf { it.isNotBlank() }
+val resolvedKeyAlias = System.getenv("FOLIO_KEY_ALIAS")
+    ?.takeIf { it.isNotBlank() }
+    ?: releaseKeystoreProps.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
+val resolvedKeyPassword = System.getenv("FOLIO_KEY_PASSWORD")
+    ?.takeIf { it.isNotBlank() }
+    ?: releaseKeystoreProps.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
+val resolvedStoreFile = resolvedStorePath?.let { path ->
+    val candidate = file(path)
+    if (candidate.exists()) candidate else rootProject.file(path).takeIf { it.exists() }
+}
+val hasFormalReleaseSigning = resolvedStoreFile != null &&
+    !resolvedStorePassword.isNullOrBlank() &&
+    !resolvedKeyAlias.isNullOrBlank() &&
+    !resolvedKeyPassword.isNullOrBlank()
 
 android {
     namespace = "com.folio.android"
@@ -12,14 +49,30 @@ android {
         applicationId = "com.folio.android"
         minSdk = 28
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.6.3-M5"
+        versionCode = 16
+        versionName = "0.6.4"
+    }
+
+    signingConfigs {
+        if (hasFormalReleaseSigning) {
+            create("release") {
+                storeFile = resolvedStoreFile
+                storePassword = resolvedStorePassword
+                keyAlias = resolvedKeyAlias
+                keyPassword = resolvedKeyPassword
+            }
+        }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = if (hasFormalReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -43,7 +96,12 @@ android {
 
     packaging {
         jniLibs {
+            // Android 16 (API 36) 16 KB page-size requirement: keep .so uncompressed & aligned.
             useLegacyPackaging = false
+        }
+        dex {
+            // Compress DEX entries inside APK to minimize download size (~4-7 MB).
+            useLegacyPackaging = true
         }
     }
 }

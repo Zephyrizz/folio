@@ -61,6 +61,7 @@ data class FolioBackupPreferences(
     val browserTextZoom: Int = 100,
     val statusFontSizeSp: Int = 16,
     val mineMenuItems: List<MineMenuItemConfig> = FolioUserPreferences.defaultMineMenuItems(),
+    val autoCheckUpdatesEnabled: Boolean = true,
 )
 
 @Serializable
@@ -131,6 +132,7 @@ object FolioConfigBackup {
                 browserTextZoom = preferences.browserTextZoom,
                 statusFontSizeSp = preferences.statusFontSizeSp,
                 mineMenuItems = FolioUserPreferences.normalizeMineMenuItems(preferences.mineMenuItems),
+                autoCheckUpdatesEnabled = preferences.autoCheckUpdatesEnabled,
             ),
             blacklistRules = blacklistRules.map {
                 BackupBlacklistRule(
