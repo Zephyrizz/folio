@@ -1,0 +1,1316 @@
+package com.folio.feature.timeline.detail
+
+import android.content.Intent
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+import com.folio.core.database.StatusHistoryEntity
+import com.folio.core.database.UserHistoryEntity
+import com.folio.core.network.TranslateTargetLanguage
+import com.folio.core.network.WeiboComment
+import com.folio.core.network.WeiboEditHistoryItem
+import com.folio.core.network.WeiboMediaItem
+import com.folio.core.network.WeiboTimeFormatter
+import com.folio.core.ui.FolioDesign
+import com.folio.core.ui.FolioGroupedCard
+import com.folio.core.ui.FolioGroupedRow
+import com.folio.core.ui.FolioHairlineDivider
+import com.folio.core.ui.FolioSheetHandle
+import com.folio.core.ui.WeiboRichText
+import com.folio.core.ui.folioRaisedSurface
+import com.folio.feature.media.MediaStoreSaver
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EditHistorySheet(
+    items: List<WeiboEditHistoryItem>,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "编辑历史对照",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            when {
+                isLoading -> Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator()
+                }
+                !errorMessage.isNullOrBlank() && items.isEmpty() -> Text(
+                    text = errorMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 24.dp),
+                )
+                else -> {
+                    val chronological = remember(items) { items.sortedBy { it.version } }
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 440.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        itemsIndexed(chronological) { idx, entry ->
+                            val prev = chronological.getOrNull(idx - 1)
+                            val segments = remember(entry, prev) {
+                                if (prev == null) {
+                                    listOf(DiffSegment(entry.textPlain, DiffOp.UNCHANGED))
+                                } else {
+                                    EditHistoryDiff.computeSegments(prev.textPlain, entry.textPlain)
+                                }
+                            }
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = if (idx == 0) "初始版本 v${entry.version}" else "第 ${entry.version} 版修改",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = buildString {
+                                                append(entry.editedAt)
+                                                if (entry.picCount > 0) append(" · ${entry.picCount}图")
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    val annotated = buildAnnotatedString {
+                                        segments.forEach { seg ->
+                                            when (seg.op) {
+                                                DiffOp.UNCHANGED -> append(seg.text)
+                                                DiffOp.ADDED -> withStyle(
+                                                    SpanStyle(
+                                                        background = Color(0xFF1B873F).copy(alpha = 0.22f),
+                                                        color = Color(0xFF146C2E),
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    ),
+                                                ) {
+                                                    append(seg.text)
+                                                }
+                                                DiffOp.REMOVED -> withStyle(
+                                                    SpanStyle(
+                                                        background = Color(0xFFB3261E).copy(alpha = 0.16f),
+                                                        color = Color(0xFFB3261E),
+                                                        textDecoration = TextDecoration.LineThrough,
+                                                    ),
+                                                ) {
+                                                    append(seg.text)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = annotated,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SubCommentsSheet(
+    rootComment: WeiboComment,
+    subComments: List<WeiboComment>,
+    isLoading: Boolean,
+    hasMore: Boolean,
+    loadMoreError: String? = null,
+    onLoadMore: () -> Unit,
+    onReplyClick: (WeiboComment) -> Unit,
+    onLikeClick: (WeiboComment) -> Unit = {},
+    onCommentLongPress: (WeiboComment) -> Unit,
+    onOpenPic: (WeiboMediaItem) -> Unit = {},
+    onDismiss: () -> Unit,
+) {
+    val tokens = FolioDesign.tokens
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = tokens.canvas,
+        scrimColor = tokens.scrim,
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        dragHandle = { FolioSheetHandle() },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = tokens.gutter)
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "评论楼中楼 (${maxOf(rootComment.totalSubCommentsCount, subComments.size)} 条回复)",
+                    style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.SemiBold,
+                    color = tokens.inkPrimary,
+                )
+                TextButton(onClick = { onReplyClick(rootComment) }) {
+                    Text("回复楼主", color = tokens.searchBlue)
+                }
+            }
+
+            SubCommentItemRow(
+                comment = rootComment,
+                onClick = { onReplyClick(rootComment) },
+                onLikeClick = { onLikeClick(rootComment) },
+                onLongPress = { onCommentLongPress(rootComment) },
+                onOpenPic = onOpenPic,
+            )
+
+            FolioHairlineDivider()
+
+            when {
+                isLoading && subComments.isEmpty() -> Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator()
+                }
+                subComments.isEmpty() -> Text(
+                    text = "暂无更多楼中楼回复",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tokens.inkSecondary,
+                    modifier = Modifier.padding(vertical = 20.dp),
+                )
+                else -> {
+                    val subListState = rememberLazyListState()
+                    val dedupedSubComments = remember(rootComment.id, rootComment.picItem, subComments) {
+                        deduplicateSubCommentPictures(rootComment, subComments)
+                    }
+                    LaunchedEffect(subListState, dedupedSubComments.size, hasMore, isLoading, loadMoreError) {
+                        snapshotFlow {
+                            val layoutInfo = subListState.layoutInfo
+                            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                            lastVisible to layoutInfo.totalItemsCount
+                        }
+                            .distinctUntilChanged()
+                            .filter { (lastVisible, total) ->
+                                total > 0 &&
+                                    lastVisible >= total - 2 &&
+                                    hasMore &&
+                                    !isLoading &&
+                                    loadMoreError == null
+                            }
+                            .collect { onLoadMore() }
+                    }
+                    LazyColumn(
+                        state = subListState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp),
+                    ) {
+                        itemsIndexed(dedupedSubComments, key = { _, sub -> sub.id }) { idx, sub ->
+                            SubCommentItemRow(
+                                comment = sub,
+                                onClick = { onReplyClick(sub) },
+                                onLikeClick = { onLikeClick(sub) },
+                                onLongPress = { onCommentLongPress(sub) },
+                                onOpenPic = onOpenPic,
+                            )
+                            if (idx < dedupedSubComments.lastIndex) {
+                                FolioHairlineDivider()
+                            }
+                        }
+                        if (hasMore || isLoading || loadMoreError != null) {
+                            item(key = "load_more_sub") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    when {
+                                        loadMoreError != null -> TextButton(onClick = onLoadMore) {
+                                            Text("加载失败，点此重试")
+                                        }
+                                        isLoading -> Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                            Text(
+                                                text = "正在加载更多回复…",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = tokens.inkSecondary,
+                                            )
+                                        }
+                                        else -> Spacer(modifier = Modifier.height(8.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubCommentItemRow(
+    comment: WeiboComment,
+    onClick: () -> Unit,
+    onLikeClick: () -> Unit,
+    onLongPress: () -> Unit,
+    onOpenPic: (WeiboMediaItem) -> Unit,
+) {
+    val tokens = FolioDesign.tokens
+    val reading = FolioDesign.readingStyle
+    val avatarShape = RoundedCornerShape(percent = reading.avatarCornerPercent)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongPress,
+            )
+            .padding(horizontal = 4.dp, vertical = 11.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(avatarShape)
+                .background(tokens.surface)
+                .border(0.75.dp, tokens.hairline, avatarShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (comment.user.avatarUrl.isNotBlank()) {
+                AsyncImage(
+                    model = comment.user.avatarUrl,
+                    contentDescription = comment.user.screenName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Text(
+                    text = comment.user.screenName.take(1).ifBlank { "微" },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tokens.inkPrimary,
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = comment.user.screenName,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val displayCreatedAt = WeiboTimeFormatter.displayTime(
+                        epochMillis = comment.createdAtEpochMs,
+                        fallback = comment.createdAt,
+                        exactFormat = reading.exactTimeFormat,
+                    )
+                    val metaLine = listOfNotNull(
+                        displayCreatedAt.takeIf { it.isNotBlank() },
+                        comment.regionName?.takeIf { it.isNotBlank() }?.let { "来自 $it" },
+                    ).joinToString("  ")
+                    if (metaLine.isNotBlank()) {
+                        Text(
+                            text = metaLine,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = tokens.inkSecondary,
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onLikeClick)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = if (comment.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                        contentDescription = "赞回复",
+                        tint = if (comment.liked) tokens.semanticRed else tokens.inkSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    if (comment.likeCount > 0) {
+                        Text(
+                            text = comment.likeCount.toString(),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = if (comment.liked) tokens.semanticRed else tokens.inkSecondary,
+                        )
+                    }
+                }
+            }
+            if (comment.textPlain.isNotBlank()) {
+                WeiboRichText(
+                    text = comment.textPlain,
+                    links = comment.links,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tokens.inkPrimary,
+                    onImageLinkClick = onOpenPic,
+                )
+            }
+            comment.picItem?.let { pic ->
+                AsyncImage(
+                    model = pic.thumbnailUrl.ifBlank { pic.largeUrl },
+                    contentDescription = "评论配图",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .widthIn(min = 84.dp, max = 160.dp)
+                        .heightIn(min = 80.dp, max = 140.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onOpenPic(pic) },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun BigBangSheet(
+    sourceText: String,
+    onCopySelected: (String) -> Unit,
+    onSearchSelected: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var singleCharMode by remember(sourceText) { mutableStateOf(false) }
+    val tokens = remember(sourceText, singleCharMode) {
+        if (singleCharMode) BigBangTokenizer.splitToSingleChars(sourceText)
+        else BigBangTokenizer.tokenize(sourceText)
+    }
+    val selectedIndices = remember(tokens) { mutableStateListOf<Int>() }
+    val selectedText = remember(selectedIndices.size, tokens) {
+        selectedIndices.sorted().mapNotNull { tokens.getOrNull(it) }.joinToString(if (singleCharMode) "" else " ")
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("大爆炸分词选字", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                FilterChip(
+                    selected = singleCharMode,
+                    onClick = { singleCharMode = !singleCharMode },
+                    label = { Text(if (singleCharMode) "逐字拆分" else "智能分词") },
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = {
+                    selectedIndices.clear()
+                    selectedIndices.addAll(tokens.indices)
+                }) { Text("全选") }
+                TextButton(onClick = { selectedIndices.clear() }) { Text("清空") }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 260.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    tokens.forEachIndexed { idx, token ->
+                        val isSelected = idx in selectedIndices
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                if (isSelected) selectedIndices.remove(idx) else selectedIndices.add(idx)
+                            },
+                            label = { Text(token) },
+                        )
+                    }
+                }
+            }
+
+            if (selectedText.isNotBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = selectedText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val payload = selectedText.ifBlank { sourceText }
+                        onSearchSelected(payload)
+                        onDismiss()
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("搜微博")
+                }
+                Button(
+                    onClick = {
+                        val payload = selectedText.ifBlank { sourceText }
+                        onCopySelected(payload)
+                        onDismiss()
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("复制选中")
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TranslationSheet(
+    originalText: String,
+    targetLanguage: TranslateTargetLanguage,
+    translatedText: String?,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onSelectLanguage: (TranslateTargetLanguage) -> Unit,
+    onCopyResult: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("多语言翻译", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TranslateTargetLanguage.entries.forEach { lang ->
+                    FilterChip(
+                        selected = targetLanguage == lang,
+                        onClick = { onSelectLanguage(lang) },
+                        label = { Text(lang.label) },
+                    )
+                }
+            }
+
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = originalText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(10.dp),
+                )
+            }
+
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 110.dp, max = 260.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    when {
+                        isLoading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                        !errorMessage.isNullOrBlank() -> Text(
+                            text = errorMessage,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        !translatedText.isNullOrBlank() -> Text(
+                            text = translatedText,
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                Button(
+                    onClick = {
+                        translatedText?.let {
+                            onCopyResult(it)
+                            onDismiss()
+                        }
+                    },
+                    enabled = !translatedText.isNullOrBlank(),
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("复制译文")
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+fun LongImagePreviewDialog(
+    bitmap: Bitmap,
+    onToast: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("长图分享卡片预览") },
+        text = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = "长图卡片",
+                    contentScale = ContentScale.FillWidth,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp)),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    scope.launch {
+                        val res = MediaStoreSaver.saveBitmapToGallery(context, bitmap)
+                        onToast(
+                            res.fold(
+                                onSuccess = { "长图卡片已保存至 Pictures/ShareMedia" },
+                                onFailure = { "保存失败：${it.message}" },
+                            ),
+                        )
+                        onDismiss()
+                    }
+                },
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("存相册")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    scope.launch {
+                        val uriRes = MediaStoreSaver.saveBitmapForShare(context, bitmap)
+                        uriRes.onSuccess { uri ->
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "image/png"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(intent, "分享长图卡片"))
+                        }.onFailure { err ->
+                            onToast("分享失败：${err.message}")
+                        }
+                    }
+                },
+            ) {
+                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("分享")
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CommentComposerSheet(
+    replyTo: WeiboComment?,
+    isSubmitting: Boolean,
+    onSubmit: (String) -> Unit,
+    onOpenFullComposer: ((String) -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    var text by remember(replyTo?.id) { mutableStateOf("") }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = if (replyTo == null) "发表评论" else "回复 @${replyTo.user.screenName}",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                placeholder = { Text("友善评论，表达观点...") },
+                minLines = 3,
+                maxLines = 6,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onOpenFullComposer != null) {
+                    TextButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenFullComposer(text)
+                        },
+                    ) {
+                        Text("带图 / 高级编辑")
+                    }
+                } else {
+                    Spacer(Modifier.width(1.dp))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onDismiss) { Text("取消") }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = { onSubmit(text) },
+                        enabled = !isSubmitting && text.isNotBlank(),
+                    ) {
+                        Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (isSubmitting) "发送中..." else "发送")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CommentActionSheet(
+    comment: WeiboComment,
+    onCopyComment: () -> Unit,
+    onRepostComment: () -> Unit,
+    onReportComment: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val tokens = FolioDesign.tokens
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = tokens.canvas,
+        scrimColor = tokens.scrim,
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        dragHandle = { FolioSheetHandle() },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = tokens.gutter)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "@${comment.user.screenName}：${comment.textPlain}",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.inkSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            FolioGroupedCard {
+                FolioGroupedRow(
+                    title = "复制评论",
+                    leadingIcon = Icons.Rounded.ContentCopy,
+                    showChevron = false,
+                    onClick = {
+                        onDismiss()
+                        onCopyComment()
+                    },
+                )
+                FolioGroupedRow(
+                    title = "转发评论",
+                    leadingIcon = Icons.Outlined.Repeat,
+                    showChevron = false,
+                    onClick = {
+                        onDismiss()
+                        onRepostComment()
+                    },
+                )
+                FolioGroupedRow(
+                    title = "投诉",
+                    leadingIcon = Icons.Rounded.Flag,
+                    destructive = true,
+                    showChevron = false,
+                    showDivider = false,
+                    onClick = {
+                        onDismiss()
+                        onReportComment()
+                    },
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .folioRaisedSurface(
+                        shape = RoundedCornerShape(14.dp),
+                        backgroundColor = tokens.surface,
+                        borderColor = tokens.hairline,
+                        elevation = 1.dp,
+                    )
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "取消",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = tokens.inkPrimary,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RepostComposerSheet(
+    authorName: String,
+    initialText: String = "",
+    isSubmitting: Boolean,
+    onSubmitRepost: (String) -> Unit,
+    onOpenFullComposer: ((String) -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    var text by remember(initialText) { mutableStateOf(initialText) }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("转发 @$authorName 的微博", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                placeholder = { Text("说说分享理由（留空则直接转发）") },
+                minLines = 3,
+                maxLines = 5,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onOpenFullComposer != null) {
+                    TextButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenFullComposer(text)
+                        },
+                    ) {
+                        Text("带图 / 定时转发")
+                    }
+                } else {
+                    Spacer(Modifier.width(1.dp))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onDismiss) { Text("取消") }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = { onSubmitRepost(text) },
+                        enabled = !isSubmitting,
+                    ) {
+                        Text(if (isSubmitting) "转发中..." else "确认转发")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SelfEditStatusDialog(
+    initialText: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var text by remember(initialText) { mutableStateOf(initialText) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("编辑自己的微博") },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                minLines = 4,
+                maxLines = 8,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(text) },
+                enabled = text.isNotBlank(),
+            ) { Text("保存修改") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+@Composable
+fun SelfVisibilityDialog(
+    currentVisible: Int,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val options = listOf(
+        0 to "公开（所有人可见）",
+        6 to "仅粉丝可见",
+        2 to "好友圈可见",
+        1 to "仅自己可见",
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("修改微博可见范围") },
+        text = {
+            Column {
+                options.forEach { (code, label) ->
+                    ListItem(
+                        headlineContent = { Text(label) },
+                        supportingContent = if (code == currentVisible) {
+                            { Text("当前状态", color = MaterialTheme.colorScheme.primary) }
+                        } else null,
+                        modifier = Modifier.clickable { onSelect(code) },
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
+}
+
+@Composable
+fun SelfDeleteConfirmDialog(
+    onConfirmDelete: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("删除这条微博？") },
+        text = { Text("删除后将无法恢复。") },
+        confirmButton = {
+            Button(
+                onClick = onConfirmDelete,
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+            ) {
+                Text("确认删除")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BrowseHistorySheet(
+    historyItems: List<StatusHistoryEntity>,
+    userHistoryItems: List<UserHistoryEntity> = emptyList(),
+    onOpenMid: (StatusHistoryEntity) -> Unit,
+    onOpenUser: (UserHistoryEntity) -> Unit = {},
+    onClearAll: () -> Unit,
+    onClearUserHistory: () -> Unit = {},
+    onDismiss: () -> Unit,
+) {
+    val formatter = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
+    var selectedTab by remember { mutableIntStateOf(0) }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (selectedTab == 0) {
+                        "微博浏览历史 (${historyItems.size})"
+                    } else {
+                        "常看博主 (${userHistoryItems.size})"
+                    },
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                val canClear = if (selectedTab == 0) historyItems.isNotEmpty() else userHistoryItems.isNotEmpty()
+                if (canClear) {
+                    TextButton(onClick = { if (selectedTab == 0) onClearAll() else onClearUserHistory() }) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("一键清空")
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    label = { Text("微博历史 (${historyItems.size})") },
+                )
+                FilterChip(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    label = { Text("常看博主 (${userHistoryItems.size})") },
+                )
+            }
+
+            if (selectedTab == 0) {
+                if (historyItems.isEmpty()) {
+                    Text(
+                        text = "暂无浏览记录；点开任意微博正文后将自动记录在这里。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 24.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(historyItems, key = { it.mid }) { item ->
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenMid(item) },
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "@${item.authorName}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = formatter.format(Date(item.viewedAt)),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Text(
+                                        text = item.textSnippet.ifBlank { "(媒体/转发微博)" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                if (userHistoryItems.isEmpty()) {
+                    Text(
+                        text = "暂无常看博主记录；打开个人主页后将自动记录在这里。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 24.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(userHistoryItems, key = { it.uid }) { user ->
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenUser(user) },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    if (user.avatarUrl.isNotBlank()) {
+                                        AsyncImage(
+                                            model = user.avatarUrl,
+                                            contentDescription = user.screenName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(CircleShape),
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "@${user.screenName}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = "UID ${user.uid}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Text(
+                                        text = formatter.format(Date(user.visitedAt)),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+internal fun deduplicateSubCommentPictures(
+    rootComment: WeiboComment,
+    subComments: List<WeiboComment>,
+): List<WeiboComment> {
+    val seenKeys = linkedSetOf<String>()
+    rootComment.picItem?.imageKeys()?.let { seenKeys += it }
+    return subComments.map { sub ->
+        val pic = sub.picItem ?: return@map sub
+        val keys = pic.imageKeys()
+        if (keys.isNotEmpty() && keys.any { it in seenKeys }) {
+            sub.copy(picItem = null)
+        } else {
+            seenKeys += keys
+            sub
+        }
+    }
+}
+
+private fun WeiboMediaItem.imageKeys(): Set<String> =
+    listOf(thumbnailUrl, largeUrl, originalUrl)
+        .mapNotNull { url ->
+            url.substringBefore('?').substringAfterLast('/').substringBeforeLast('.').takeIf { it.isNotBlank() }
+        }
+        .toMutableSet()
+        .apply { if (id.isNotBlank()) add(id) }

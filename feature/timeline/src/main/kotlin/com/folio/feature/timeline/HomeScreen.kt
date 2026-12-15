@@ -1,0 +1,1807 @@
+package com.folio.feature.timeline
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Article
+import androidx.compose.material.icons.automirrored.rounded.Article
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.folio.core.database.BlacklistRuleType
+import com.folio.core.database.FabMode
+import com.folio.core.network.HotSearchItem
+import com.folio.core.network.TimelineGroup
+import com.folio.core.network.WeiboComment
+import com.folio.core.network.WeiboMediaItem
+import com.folio.core.network.WeiboStatus
+import com.folio.core.network.WeiboUser
+import com.folio.core.ui.FolioCircleIconButton
+import com.folio.core.ui.FolioDesign
+import com.folio.core.ui.FolioEaseOut
+import com.folio.core.ui.FolioFrostedDockBackdrop
+import com.folio.core.ui.FolioHairlineDivider
+import com.folio.core.ui.FolioMotion
+import com.folio.core.ui.FolioStateContainer
+import com.folio.core.ui.WeiboStatusCard
+import com.folio.core.ui.rememberFolioHaptics
+import com.folio.core.ui.folioDockActivePill
+import com.folio.core.ui.folioFrostedDockShadow
+import com.folio.core.ui.folioRaisedSurface
+import com.folio.feature.auth.AccountManagerSheet
+import com.folio.feature.auth.WebLoginMode
+import com.folio.feature.auth.WeiboWebLoginScreen
+import com.folio.feature.media.MediaGalleryOverlay
+import com.folio.feature.media.VideoPipBridge
+import com.folio.feature.media.VideoPlayerOverlay
+import com.folio.feature.timeline.detail.BrowseHistorySheet
+import com.folio.feature.timeline.detail.LongArticleReaderScreen
+import com.folio.feature.timeline.detail.StatusDetailScreen
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import kotlin.math.roundToInt
+
+private enum class BottomDockTab(val index: Int, val label: String) {
+    FEED(0, "动态"),
+    NOTIFICATIONS(1, "通知"),
+    MINE(2, "我的"),
+}
+
+private val TOP_HEADER_HEIGHT = 54.dp
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeScreen(
+    viewModel: TimelineViewModel,
+    videoPipBridge: VideoPipBridge,
+    imageOkHttpClient: OkHttpClient,
+    onOpenSettings: () -> Unit = {},
+    onOpenComposer: () -> Unit = {},
+    onOpenDraftBox: () -> Unit = {},
+    onOpenRepostComposer: (WeiboStatus, String) -> Unit = { _, _ -> },
+    onOpenCommentComposer: (WeiboStatus, WeiboComment?, String) -> Unit = { _, _, _ -> },
+    onOpenUserProfile: (uid: String?, screenName: String?, seedUser: WeiboUser?) -> Unit = { _, _, _ -> },
+    onOpenSearch: (initialQuery: String) -> Unit = {},
+    onOpenFavorites: () -> Unit = {},
+    onOpenSuperTopicList: () -> Unit = {},
+    onOpenSuperTopic: (containerId: String, title: String) -> Unit = { _, _ -> },
+    onOpenQrScanner: () -> Unit = {},
+    onOpenLink: (url: String) -> Unit = {},
+    onToggleUnreadPolling: (enabled: Boolean, intervalMinutes: Int) -> Unit = { _, _ -> },
+    renderFullscreenMediaOverlays: Boolean = true,
+    onMoveTaskToBack: () -> Unit,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val isInPipMode by videoPipBridge.isInPipMode.collectAsStateWithLifecycle()
+    val tokens = FolioDesign.tokens
+
+    if (renderFullscreenMediaOverlays && isInPipMode && state.activeVideoItem != null) {
+        val video = state.activeVideoItem!!
+        VideoPlayerOverlay(
+            videoUrl = video.videoUrl.orEmpty(),
+            videoQualities = video.videoQualities,
+            videoSubtitles = video.videoSubtitles,
+            videoKey = video.id,
+            title = state.activeVideoTitle,
+            okHttpClient = imageOkHttpClient,
+            videoPipBridge = videoPipBridge,
+            onDismiss = viewModel::closeVideo,
+        )
+        return
+    }
+
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val haptics = rememberFolioHaptics()
+    @Suppress("DEPRECATION")
+    val clipboardManager = LocalClipboardManager.current
+
+    val weiboListState = rememberLazyListState()
+    val messageListState = rememberLazyListState()
+    val hotListState = rememberLazyListState()
+    val mineListState = rememberLazyListState()
+
+    var mineTabSelected by remember { mutableStateOf(false) }
+    var lastFeedSubTab by remember { mutableStateOf(HomeTab.WEIBO) }
+    var groupPopoverOpen by remember { mutableStateOf(false) }
+
+    // Keep track of external tab switches (e.g. folio://messages deep link)
+    LaunchedEffect(state.selectedTab) {
+        if (state.selectedTab == HomeTab.WEIBO || state.selectedTab == HomeTab.HOT) {
+            lastFeedSubTab = state.selectedTab
+        }
+        if (state.selectedTab == HomeTab.MESSAGE) {
+            mineTabSelected = false
+        }
+        groupPopoverOpen = false
+    }
+
+    val activeDockTab = when {
+        mineTabSelected -> BottomDockTab.MINE
+        state.selectedTab == HomeTab.MESSAGE -> BottomDockTab.NOTIFICATIONS
+        else -> BottomDockTab.FEED
+    }
+
+    val homePagerState = rememberPagerState(
+        initialPage = activeDockTab.index,
+        pageCount = { 3 },
+    )
+
+    fun listStateFor(tab: HomeTab): LazyListState = when (tab) {
+        HomeTab.WEIBO -> weiboListState
+        HomeTab.MESSAGE -> messageListState
+        HomeTab.HOT -> hotListState
+    }
+
+    // Sync user horizontal swipe -> tab state + haptic tick
+    LaunchedEffect(homePagerState) {
+        snapshotFlow { homePagerState.settledPage }
+            .distinctUntilChanged()
+            .drop(1)
+            .collect { settled ->
+                val targetDock = BottomDockTab.entries[settled]
+                if (targetDock != activeDockTab) {
+                    haptics.tick()
+                }
+                when (targetDock) {
+                    BottomDockTab.FEED -> {
+                        mineTabSelected = false
+                        if (state.selectedTab == HomeTab.MESSAGE) {
+                            val ls = listStateFor(lastFeedSubTab)
+                            viewModel.selectTab(lastFeedSubTab, ls.firstVisibleItemIndex, ls.firstVisibleItemScrollOffset)
+                        }
+                    }
+                    BottomDockTab.NOTIFICATIONS -> {
+                        mineTabSelected = false
+                        if (state.selectedTab != HomeTab.MESSAGE) {
+                            val ls = listStateFor(HomeTab.MESSAGE)
+                            viewModel.selectTab(HomeTab.MESSAGE, ls.firstVisibleItemIndex, ls.firstVisibleItemScrollOffset)
+                        }
+                    }
+                    BottomDockTab.MINE -> {
+                        mineTabSelected = true
+                    }
+                }
+            }
+    }
+
+    // Sync programmatic tab switches (dock tap, BackHandler, deep link) -> pager animation
+    LaunchedEffect(activeDockTab) {
+        if (homePagerState.currentPage != activeDockTab.index && !homePagerState.isScrollInProgress) {
+            homePagerState.animateScrollToPage(
+                page = activeDockTab.index,
+                animationSpec = tween(FolioMotion.DurationPage, easing = FolioEaseOut),
+            )
+        }
+    }
+
+    val autoHideBars = state.preferences.autoHideBarsOnScroll
+    var chromeBarsVisible by remember { mutableStateOf(true) }
+
+    val chromeScrollConnection = remember(autoHideBars) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!autoHideBars) return Offset.Zero
+                if (available.y < -10f) {
+                    chromeBarsVisible = false
+                    groupPopoverOpen = false
+                } else if (available.y > 10f) {
+                    chromeBarsVisible = true
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
+    val activeListState = if (mineTabSelected) mineListState else listStateFor(state.selectedTab)
+    LaunchedEffect(state.selectedTab, mineTabSelected, autoHideBars) {
+        chromeBarsVisible = true
+    }
+    LaunchedEffect(activeListState, autoHideBars) {
+        snapshotFlow {
+            activeListState.firstVisibleItemIndex == 0 && activeListState.firstVisibleItemScrollOffset <= 12
+        }.collect { atTop ->
+            if (atTop || !autoHideBars) {
+                chromeBarsVisible = true
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.effects.collect { effect ->
+            when (effect) {
+                is TimelineUiEffect.ScrollToTop -> {
+                    chromeBarsVisible = true
+                    val target = listStateFor(HomeTab.entries[effect.tabIndex])
+                    if (effect.animate) target.animateScrollToItem(0) else target.scrollToItem(0)
+                }
+                is TimelineUiEffect.RestoreScroll -> {
+                    val target = listStateFor(HomeTab.entries[effect.tabIndex])
+                    target.scrollToItem(effect.index, effect.offset)
+                }
+                is TimelineUiEffect.ShowMessage -> {
+                    snackbarHostState.showSnackbar(effect.text)
+                }
+                is TimelineUiEffect.CopyText -> {
+                    clipboardManager.setText(AnnotatedString(effect.text))
+                }
+                TimelineUiEffect.MoveTaskToBack -> onMoveTaskToBack()
+            }
+        }
+    }
+
+    fun openMyProfile() {
+        state.activeAccount?.let { acc ->
+            onOpenUserProfile(
+                acc.uid,
+                acc.screenName,
+                WeiboUser(
+                    uid = acc.uid,
+                    screenName = acc.screenName,
+                    avatarUrl = acc.avatarUrl,
+                    description = acc.description,
+                ),
+            )
+        }
+    }
+
+    fun selectDockTab(dockTab: BottomDockTab) {
+        groupPopoverOpen = false
+        if (dockTab != activeDockTab) {
+            haptics.tick()
+        }
+        when (dockTab) {
+            BottomDockTab.FEED -> {
+                if (mineTabSelected) {
+                    mineTabSelected = false
+                    if (state.selectedTab == HomeTab.MESSAGE) {
+                        val ls = listStateFor(lastFeedSubTab)
+                        viewModel.selectTab(lastFeedSubTab, ls.firstVisibleItemIndex, ls.firstVisibleItemScrollOffset)
+                    }
+                } else if (state.selectedTab == HomeTab.MESSAGE) {
+                    val ls = listStateFor(lastFeedSubTab)
+                    viewModel.selectTab(lastFeedSubTab, ls.firstVisibleItemIndex, ls.firstVisibleItemScrollOffset)
+                } else {
+                    // Reselect current feed tab -> classic Share scroll-to-top / jump-back
+                    val current = state.selectedTab
+                    val ls = listStateFor(current)
+                    viewModel.selectTab(current, ls.firstVisibleItemIndex, ls.firstVisibleItemScrollOffset)
+                }
+            }
+            BottomDockTab.NOTIFICATIONS -> {
+                mineTabSelected = false
+                val ls = listStateFor(HomeTab.MESSAGE)
+                viewModel.selectTab(HomeTab.MESSAGE, ls.firstVisibleItemIndex, ls.firstVisibleItemScrollOffset)
+            }
+            BottomDockTab.MINE -> {
+                if (mineTabSelected) {
+                    scope.launch { mineListState.animateScrollToItem(0) }
+                } else {
+                    mineTabSelected = true
+                }
+            }
+        }
+        scope.launch {
+            if (homePagerState.currentPage != dockTab.index) {
+                homePagerState.animateScrollToPage(
+                    page = dockTab.index,
+                    animationSpec = tween(FolioMotion.DurationPage, easing = FolioEaseOut),
+                )
+            }
+        }
+    }
+
+    // Classic Share Back chain coordinated with Android 16 Predictive Back
+    var lastBackPressMs by remember { mutableLongStateOf(0L) }
+    var armedForSystemExit by remember { mutableStateOf(false) }
+
+    LaunchedEffect(armedForSystemExit) {
+        if (armedForSystemExit) {
+            delay(2000L)
+            armedForSystemExit = false
+        }
+    }
+
+    val hasFullscreenDetailOrOverlay = state.activeVideoItem != null ||
+        state.galleryItems.isNotEmpty() ||
+        state.activeArticleUrl != null ||
+        state.showHistorySheet
+
+    val interceptBack = state.webLoginMode == null && !hasFullscreenDetailOrOverlay && (
+        groupPopoverOpen ||
+            state.showGroupPicker ||
+            mineTabSelected ||
+            state.selectedTab != HomeTab.WEIBO ||
+            state.preferences.homeBackToBackground ||
+            !armedForSystemExit
+        )
+
+    BackHandler(enabled = interceptBack) {
+        when {
+            groupPopoverOpen -> groupPopoverOpen = false
+            state.showGroupPicker -> viewModel.setGroupPickerVisible(false)
+            mineTabSelected -> {
+                mineTabSelected = false
+                if (state.selectedTab != HomeTab.WEIBO) {
+                    val ls = listStateFor(state.selectedTab)
+                    viewModel.selectTab(HomeTab.WEIBO, ls.firstVisibleItemIndex, ls.firstVisibleItemScrollOffset)
+                }
+            }
+            state.selectedTab != HomeTab.WEIBO -> {
+                val ls = listStateFor(state.selectedTab)
+                viewModel.selectTab(HomeTab.WEIBO, ls.firstVisibleItemIndex, ls.firstVisibleItemScrollOffset)
+            }
+            state.preferences.homeBackToBackground -> viewModel.moveTaskToBack()
+            else -> {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressMs <= 2000L) {
+                    armedForSystemExit = true
+                } else {
+                    lastBackPressMs = now
+                    armedForSystemExit = true
+                    scope.launch {
+                        snackbarHostState.showSnackbar("再按一次返回键退出 Folio")
+                    }
+                }
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(tokens.canvas),
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val useNavigationRail = maxWidth >= 600.dp
+                val useDualPane = maxWidth >= 840.dp
+                val selectedDualPaneMid = if (useDualPane) state.detailStack.firstOrNull()?.mid else null
+                val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+                val topContentInset = statusBarTop + TOP_HEADER_HEIGHT
+                val bottomContentInset = if (useNavigationRail) 24.dp else 108.dp
+
+                Row(modifier = Modifier.fillMaxSize()) {
+                    if (useNavigationRail) {
+                        NavigationRail(
+                            modifier = Modifier.fillMaxHeight(),
+                            containerColor = tokens.canvas,
+                        ) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            BottomDockTab.entries.forEach { dockTab ->
+                                val selected = activeDockTab == dockTab
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { selectDockTab(dockTab) },
+                                    icon = {
+                                        val unread = if (dockTab == BottomDockTab.NOTIFICATIONS) {
+                                            state.unreadSummary.totalInteractCount
+                                        } else {
+                                            0
+                                        }
+                                        BadgedBox(
+                                            badge = {
+                                                if (unread > 0) {
+                                                    Badge(containerColor = tokens.semanticRed) {
+                                                        Text(if (unread > 99) "99+" else unread.toString())
+                                                    }
+                                                }
+                                            },
+                                        ) {
+                                            Icon(dockTabIcon(dockTab, selected), contentDescription = dockTab.label)
+                                        }
+                                    },
+                                    label = { Text(dockTab.label) },
+                                )
+                            }
+                        }
+                        VerticalDivider(thickness = 0.75.dp, color = tokens.hairline)
+                    }
+
+                    // Main Feed / Notifications / Mine stage
+                    val backdropLayer = rememberGraphicsLayer()
+                    var stageRootOffset by remember { mutableStateOf(Offset.Zero) }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(if (useDualPane) 0.45f else 1f)
+                            .fillMaxHeight()
+                            .background(tokens.canvas)
+                            .nestedScroll(chromeScrollConnection),
+                    ) {
+                        // Primary Content Layer (HorizontalPager for 3 dock tabs + recorded for frosted dock)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .onGloballyPositioned { coords -> stageRootOffset = coords.positionInRoot() }
+                                .drawWithContent {
+                                    backdropLayer.record { this@drawWithContent.drawContent() }
+                                    drawLayer(backdropLayer)
+                                },
+                        ) {
+                            HorizontalPager(
+                                state = homePagerState,
+                                beyondViewportPageCount = 1,
+                                modifier = Modifier.fillMaxSize(),
+                            ) { pageIndex ->
+                                when (BottomDockTab.entries[pageIndex]) {
+                                    BottomDockTab.FEED -> {
+                                        AnimatedContent(
+                                            targetState = state.selectedTab == HomeTab.HOT,
+                                            transitionSpec = {
+                                                fadeIn(tween(FolioMotion.DurationFast, easing = FolioEaseOut)) togetherWith
+                                                    fadeOut(tween(140, easing = FolioEaseOut))
+                                            },
+                                            label = "feedSubTabFade",
+                                        ) { isHot ->
+                                            if (isHot) {
+                                                TimelineFeedContent(
+                                                    feed = state.hotFeed,
+                                                    listState = hotListState,
+                                                    scrollIdleLoadImage = state.preferences.scrollIdleLoadImage,
+                                                    showFastRepost = state.preferences.showFastRepost,
+                                                    selectedMid = selectedDualPaneMid,
+                                                    topInsetExtra = topContentInset,
+                                                    bottomInsetExtra = bottomContentInset,
+                                                    emptyMessage = "暂无热门微博",
+                                                    headerContent = if (state.hotSearches.isNotEmpty()) {
+                                                        {
+                                                            HotSearchStrip(
+                                                                items = state.hotSearches,
+                                                                onItemClick = { item -> onOpenSearch(item.word) },
+                                                            )
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                    onRefresh = { viewModel.refreshHotTab(showRefreshSpinner = true) },
+                                                    onLoadMore = { viewModel.loadMore(HomeTab.HOT) },
+                                                    onLoginClick = { viewModel.openWebLogin(WebLoginMode.ADD_ACCOUNT) },
+                                                    onCardClick = { st -> viewModel.openStatusDetail(st, replaceRoot = true) },
+                                                    onEditedBadgeClick = { st -> viewModel.openStatusDetail(st, openEditHistory = true, replaceRoot = true) },
+                                                    onMediaClick = { items, idx -> viewModel.openMedia(items, idx) },
+                                                    onArticleClick = viewModel::openArticle,
+                                                    onRetweetClick = { rt -> viewModel.openStatusDetail(rt, replaceRoot = !useDualPane) },
+                                                    onLikeClick = viewModel::toggleLike,
+                                                    onFavoriteClick = viewModel::toggleFavorite,
+                                                    onFastRepostClick = viewModel::fastRepostStatus,
+                                                    onRepostClick = { st -> onOpenRepostComposer(st, "") },
+                                                    onBlockUser = viewModel::blockUser,
+                                                    onBlockSource = viewModel::blockSource,
+                                                    onCopyText = viewModel::copyStatusText,
+                                                    onQuickKeywordBlock = viewModel::openQuickKeywordDialog,
+                                                    onUserClick = { u -> onOpenUserProfile(u.uid, u.screenName, u) },
+                                                    onMentionClick = { nick -> onOpenUserProfile(null, nick, null) },
+                                                    onTopicClick = { topic -> onOpenSearch("#$topic#") },
+                                                    onLinkClick = onOpenLink,
+                                                )
+                                            } else {
+                                                TimelineFeedContent(
+                                                    feed = state.weiboFeed,
+                                                    listState = weiboListState,
+                                                    scrollIdleLoadImage = state.preferences.scrollIdleLoadImage,
+                                                    showFastRepost = state.preferences.showFastRepost,
+                                                    selectedMid = selectedDualPaneMid,
+                                                    topInsetExtra = topContentInset,
+                                                    bottomInsetExtra = bottomContentInset,
+                                                    emptyMessage = if (state.activeAccount == null) "尚未登录微博账号" else "当前分组暂无微博",
+                                                    onRefresh = { viewModel.refreshWeiboTab(showRefreshSpinner = true) },
+                                                    onLoadMore = { viewModel.loadMore(HomeTab.WEIBO) },
+                                                    onLoginClick = { viewModel.openWebLogin(WebLoginMode.ADD_ACCOUNT) },
+                                                    onCardClick = { st -> viewModel.openStatusDetail(st, replaceRoot = true) },
+                                                    onEditedBadgeClick = { st -> viewModel.openStatusDetail(st, openEditHistory = true, replaceRoot = true) },
+                                                    onMediaClick = { items, idx -> viewModel.openMedia(items, idx) },
+                                                    onArticleClick = viewModel::openArticle,
+                                                    onRetweetClick = { rt -> viewModel.openStatusDetail(rt, replaceRoot = !useDualPane) },
+                                                    onLikeClick = viewModel::toggleLike,
+                                                    onFavoriteClick = viewModel::toggleFavorite,
+                                                    onFastRepostClick = viewModel::fastRepostStatus,
+                                                    onRepostClick = { st -> onOpenRepostComposer(st, "") },
+                                                    onBlockUser = viewModel::blockUser,
+                                                    onBlockSource = viewModel::blockSource,
+                                                    onCopyText = viewModel::copyStatusText,
+                                                    onQuickKeywordBlock = viewModel::openQuickKeywordDialog,
+                                                    onUserClick = { u -> onOpenUserProfile(u.uid, u.screenName, u) },
+                                                    onMentionClick = { nick -> onOpenUserProfile(null, nick, null) },
+                                                    onTopicClick = { topic -> onOpenSearch("#$topic#") },
+                                                    onLinkClick = onOpenLink,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    BottomDockTab.NOTIFICATIONS -> MessageCenterContent(
+                                        selectedCategory = state.messageCategory,
+                                        unreadSummary = state.unreadSummary,
+                                        feed = state.messageNoticeFeed,
+                                        listState = messageListState,
+                                        pollingEnabled = state.preferences.unreadPollingEnabled,
+                                        pollingIntervalMinutes = state.preferences.unreadPollingIntervalMinutes,
+                                        topInsetExtra = topContentInset,
+                                        bottomInsetExtra = bottomContentInset,
+                                        requiresLogin = state.activeAccount == null,
+                                        onSelectCategory = { cat ->
+                                            haptics.tick()
+                                            viewModel.selectMessageCategory(cat)
+                                        },
+                                        onRefresh = { viewModel.refreshMessageTab(showRefreshSpinner = true) },
+                                        onLoadMore = viewModel::loadMoreMessages,
+                                        onLoginClick = { viewModel.openWebLogin(WebLoginMode.ADD_ACCOUNT) },
+                                        onTogglePolling = {
+                                            val next = !state.preferences.unreadPollingEnabled
+                                            haptics.toggle(next)
+                                            viewModel.setUnreadPollingEnabled(next)
+                                            onToggleUnreadPolling(next, state.preferences.unreadPollingIntervalMinutes)
+                                        },
+                                        onNoticeOpenTarget = { notice ->
+                                            val target = notice.targetStatus
+                                            val targetMid = notice.targetMid
+                                            when {
+                                                target != null -> viewModel.openStatusDetail(
+                                                    status = target,
+                                                    anchorCommentId = notice.anchorCommentId,
+                                                    replaceRoot = true,
+                                                )
+                                                !targetMid.isNullOrBlank() -> viewModel.openStatusByMid(
+                                                    mid = targetMid,
+                                                    anchorCommentId = notice.anchorCommentId,
+                                                )
+                                                else -> onOpenUserProfile(notice.user.uid, notice.user.screenName, notice.user)
+                                            }
+                                        },
+                                        onReplyNotice = { notice ->
+                                            val target = notice.targetStatus
+                                            val targetMid = notice.targetMid
+                                            if (target != null) {
+                                                val seedComment = notice.anchorCommentId?.let { cid ->
+                                                    WeiboComment(
+                                                        id = cid,
+                                                        mid = cid,
+                                                        textPlain = notice.textPlain,
+                                                        user = notice.user,
+                                                    )
+                                                }
+                                                onOpenCommentComposer(target, seedComment, "")
+                                            } else if (!targetMid.isNullOrBlank()) {
+                                                viewModel.openStatusByMid(targetMid, notice.anchorCommentId)
+                                            }
+                                        },
+                                        onToggleFollowNoticeUser = viewModel::toggleFollowFromNotice,
+                                        onUserClick = { u -> onOpenUserProfile(u.uid, u.screenName, u) },
+                                        onMentionClick = { nick -> onOpenUserProfile(null, nick, null) },
+                                        onTopicClick = { topic -> onOpenSearch("#$topic#") },
+                                        onLinkClick = onOpenLink,
+                                        onMediaClick = { items, idx -> viewModel.openMedia(items, idx) },
+                                    )
+
+                                    BottomDockTab.MINE -> MineTabContent(
+                                        activeAccount = state.activeAccount,
+                                        accountCount = state.accounts.size,
+                                        themeMode = state.preferences.themeMode,
+                                        draftCount = state.draftCount,
+                                        blacklistCount = state.blacklistRules.size,
+                                        mineMenuItems = state.preferences.mineMenuItems,
+                                        listState = mineListState,
+                                        topInsetExtra = topContentInset,
+                                        bottomInsetExtra = bottomContentInset,
+                                        onOpenAccountManager = viewModel::openAccountManager,
+                                        onOpenMyProfile = ::openMyProfile,
+                                        onOpenFavorites = onOpenFavorites,
+                                        onOpenSuperTopics = onOpenSuperTopicList,
+                                        onOpenDraftBox = onOpenDraftBox,
+                                        onOpenHistory = { viewModel.setHistorySheetVisible(true) },
+                                        onOpenGroupPicker = { viewModel.setGroupPickerVisible(true) },
+                                        onOpenQrScanner = onOpenQrScanner,
+                                        onOpenBlacklist = { viewModel.setBlacklistSheetVisible(true) },
+                                        onSetThemeMode = viewModel::setThemeMode,
+                                        onOpenSettings = onOpenSettings,
+                                    )
+                                }
+                            }
+                        }
+
+                        val barsShown = !autoHideBars || chromeBarsVisible
+
+                        // Minimalist Top Header (54dp, zero bottom divider, auto-hides upward)
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = barsShown,
+                            enter = slideInVertically(
+                                initialOffsetY = { -it },
+                                animationSpec = tween(320, easing = FolioEaseOut),
+                            ),
+                            exit = slideOutVertically(
+                                targetOffsetY = { -it },
+                                animationSpec = tween(320, easing = FolioEaseOut),
+                            ),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .zIndex(25f),
+                        ) {
+                            MinimalHomeTopBar(
+                                activeDockTab = activeDockTab,
+                                isHotSelected = state.selectedTab == HomeTab.HOT,
+                                currentGroup = state.currentGroup,
+                                isOnline = state.isOnline,
+                                onSelectFollowing = {
+                                    if (state.selectedTab == HomeTab.WEIBO) {
+                                        groupPopoverOpen = !groupPopoverOpen
+                                        haptics.tick()
+                                    } else {
+                                        groupPopoverOpen = false
+                                        haptics.tick()
+                                        val ls = listStateFor(HomeTab.WEIBO)
+                                        viewModel.selectTab(HomeTab.WEIBO, ls.firstVisibleItemIndex, ls.firstVisibleItemScrollOffset)
+                                    }
+                                },
+                                onSelectHot = {
+                                    groupPopoverOpen = false
+                                    if (state.selectedTab != HomeTab.HOT) {
+                                        haptics.tick()
+                                        val ls = listStateFor(HomeTab.HOT)
+                                        viewModel.selectTab(HomeTab.HOT, ls.firstVisibleItemIndex, ls.firstVisibleItemScrollOffset)
+                                    } else {
+                                        val ls = listStateFor(HomeTab.HOT)
+                                        viewModel.selectTab(HomeTab.HOT, ls.firstVisibleItemIndex, ls.firstVisibleItemScrollOffset)
+                                    }
+                                },
+                                onDoubleTap = viewModel::onTopBarDoubleTap,
+                                onSearchClick = { onOpenSearch("") },
+                            )
+                        }
+
+                        // Status bar backdrop scrim so scrolled content never collides visually with status bar
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .height(statusBarTop)
+                                .background(tokens.canvas.copy(alpha = 0.92f))
+                                .zIndex(28f),
+                        )
+
+                        // Frosted Group Popover anchored below "关注"
+                        if (groupPopoverOpen && activeDockTab == BottomDockTab.FEED) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .zIndex(24f)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = { groupPopoverOpen = false },
+                                    ),
+                            )
+                        }
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = groupPopoverOpen && activeDockTab == BottomDockTab.FEED,
+                            enter = fadeIn(tween(200, easing = FolioEaseOut)) +
+                                scaleIn(
+                                    initialScale = 0.96f,
+                                    transformOrigin = TransformOrigin(0f, 0f),
+                                    animationSpec = tween(240, easing = FolioEaseOut),
+                                ),
+                            exit = fadeOut(tween(180, easing = FolioEaseOut)) +
+                                scaleOut(
+                                    targetScale = 0.96f,
+                                    transformOrigin = TransformOrigin(0f, 0f),
+                                    animationSpec = tween(180, easing = FolioEaseOut),
+                                ),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(start = tokens.gutter, top = topContentInset + 4.dp)
+                                .zIndex(26f),
+                        ) {
+                            GroupFilterPopover(
+                                groups = state.groups,
+                                currentGroup = state.currentGroup,
+                                onSelectGroup = { group ->
+                                    groupPopoverOpen = false
+                                    viewModel.selectGroup(group)
+                                },
+                            )
+                        }
+
+                        // Bottom Floating Layer: Snackbar + Floating FAB + Floating Frosted Pill Dock
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .zIndex(20f),
+                            horizontalAlignment = Alignment.End,
+                        ) {
+                            SnackbarHost(
+                                hostState = snackbarHostState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = tokens.gutter)
+                                    .then(
+                                        if (!barsShown || useNavigationRail) Modifier.navigationBarsPadding() else Modifier,
+                                    ),
+                            )
+
+                            // Floating bottom-right + / Compose CTA button (matches original position!)
+                            AnimatedVisibility(
+                                visible = barsShown && !mineTabSelected,
+                                enter = slideInVertically(
+                                    initialOffsetY = { it / 2 },
+                                    animationSpec = tween(320, easing = FolioEaseOut),
+                                ) + fadeIn(tween(220, easing = FolioEaseOut)),
+                                exit = slideOutVertically(
+                                    targetOffsetY = { it / 2 },
+                                    animationSpec = tween(280, easing = FolioEaseOut),
+                                ) + fadeOut(tween(200, easing = FolioEaseOut)),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(end = tokens.gutter, bottom = 14.dp)
+                                        .then(if (useNavigationRail) Modifier.navigationBarsPadding() else Modifier),
+                                ) {
+                                    HomeFab(
+                                        fabMode = state.preferences.fabMode,
+                                        onSwitchGroup = { viewModel.setGroupPickerVisible(true) },
+                                        onRefresh = { viewModel.refreshTab(state.selectedTab) },
+                                        onCompose = onOpenComposer,
+                                    )
+                                }
+                            }
+
+                            // Floating Frosted Pill Bottom Dock (NO solid plate, NO top divider)
+                            AnimatedVisibility(
+                                visible = !useNavigationRail && barsShown,
+                                enter = slideInVertically(
+                                    initialOffsetY = { it },
+                                    animationSpec = tween(340, easing = FolioEaseOut),
+                                ) + fadeIn(tween(240, easing = FolioEaseOut)),
+                                exit = slideOutVertically(
+                                    targetOffsetY = { it },
+                                    animationSpec = tween(320, easing = FolioEaseOut),
+                                ) + fadeOut(tween(220, easing = FolioEaseOut)),
+                            ) {
+                                FloatingBottomDock(
+                                    selectedTab = activeDockTab,
+                                    pagePosition = (homePagerState.currentPage + homePagerState.currentPageOffsetFraction).coerceIn(0f, 2f),
+                                    unreadCount = state.unreadSummary.totalInteractCount,
+                                    backdropLayer = backdropLayer,
+                                    stageRootOffset = stageRootOffset,
+                                    onSelectTab = ::selectDockTab,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .navigationBarsPadding()
+                                        .padding(start = tokens.gutter, end = tokens.gutter, bottom = 10.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    if (useDualPane) {
+                        VerticalDivider(thickness = 0.75.dp, color = tokens.hairline)
+                        Box(
+                            modifier = Modifier
+                                .weight(0.55f)
+                                .fillMaxHeight()
+                                .background(tokens.canvas),
+                        ) {
+                            val activeDetail = state.detailStack.lastOrNull()
+                            if (activeDetail != null) {
+                                val controller = remember(activeDetail.mid) {
+                                    viewModel.getOrCreateDetailController(activeDetail)
+                                }
+                                StatusDetailScreen(
+                                    controller = controller,
+                                    currentAccountUid = state.activeAccount?.uid,
+                                    showFastRepost = state.preferences.showFastRepost,
+                                    detailSwipeTabsEnabled = state.preferences.detailSwipeTabsEnabled,
+                                    isEmbeddedPane = state.detailStack.size <= 1,
+                                    onBack = viewModel::popStatusDetail,
+                                    onOpenMedia = { items, idx -> viewModel.openMedia(items, idx, activeDetail.user.screenName) },
+                                    onOpenArticle = viewModel::openArticle,
+                                    onOpenRetweet = { rt -> viewModel.openStatusDetail(rt) },
+                                    onToggleLike = viewModel::toggleLike,
+                                    onToggleFavorite = viewModel::toggleFavorite,
+                                    onCopyText = { txt ->
+                                        clipboardManager.setText(AnnotatedString(txt))
+                                        viewModel.notifyMessage("已复制正文内容")
+                                    },
+                                    onSearchKeyword = { kw -> onOpenSearch(kw) },
+                                    onBlockUser = viewModel::blockUser,
+                                    onBlockSource = viewModel::blockSource,
+                                    onQuickKeywordBlock = viewModel::openQuickKeywordDialog,
+                                    onOpenFullCommentComposer = onOpenCommentComposer,
+                                    onOpenFullRepostComposer = onOpenRepostComposer,
+                                    onOpenUserProfile = { u -> onOpenUserProfile(u.uid, u.screenName, u) },
+                                    onOpenMention = { nick -> onOpenUserProfile(null, nick, null) },
+                                    onOpenTopic = { topic -> onOpenSearch("#$topic#") },
+                                    onOpenLink = onOpenLink,
+                                    onToast = viewModel::notifyMessage,
+                                    subCommentGalleryContent = { items, idx, dismiss ->
+                                        MediaGalleryOverlay(
+                                            items = items,
+                                            initialIndex = idx,
+                                            imageQualityTier = state.preferences.galleryImageQuality.tier,
+                                            okHttpClient = imageOkHttpClient,
+                                            onOpenVideo = { video -> viewModel.openVideo(video) },
+                                            onDismiss = dismiss,
+                                        )
+                                    },
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(24.dp),
+                                    ) {
+                                        Text(
+                                            text = "大屏双栏阅读模式",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = tokens.inkPrimary,
+                                        )
+                                        Text(
+                                            text = "点击左侧任意微博查看完整正文与评论",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = tokens.inkSecondary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Single-pane fullscreen Status Detail overlay with smooth right-push / right-pop transition
+                val detailTarget = if (!useDualPane) state.detailStack else emptyList()
+                var lastDetailDepth by remember { mutableIntStateOf(0) }
+                val isDetailPush = detailTarget.size >= lastDetailDepth
+                LaunchedEffect(detailTarget.size) {
+                    lastDetailDepth = detailTarget.size
+                }
+                if (detailTarget.isNotEmpty()) {
+                    BackHandler(enabled = state.activeVideoItem == null && state.galleryItems.isEmpty() && state.activeArticleUrl == null) {
+                        viewModel.popStatusDetail()
+                    }
+                }
+                AnimatedContent(
+                    targetState = detailTarget,
+                    contentKey = { it.lastOrNull()?.mid ?: "none" },
+                    transitionSpec = {
+                        when {
+                            initialState.isEmpty() && targetState.isNotEmpty() ->
+                                FolioMotion.pushEnter() togetherWith ExitTransition.None
+                            initialState.isNotEmpty() && targetState.isEmpty() ->
+                                EnterTransition.None togetherWith FolioMotion.popExit()
+                            else ->
+                                FolioMotion.pushPopContentTransform(isDetailPush)
+                        }
+                    },
+                    label = "singlePaneDetailTransition",
+                ) { stack ->
+                    val activeDetail = stack.lastOrNull()
+                    if (activeDetail != null) {
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = tokens.canvas,
+                        ) {
+                            val controller = remember(activeDetail.mid) {
+                                viewModel.getOrCreateDetailController(activeDetail)
+                            }
+                            StatusDetailScreen(
+                                controller = controller,
+                                currentAccountUid = state.activeAccount?.uid,
+                                showFastRepost = state.preferences.showFastRepost,
+                                detailSwipeTabsEnabled = state.preferences.detailSwipeTabsEnabled,
+                                isEmbeddedPane = false,
+                                snackbarHostState = snackbarHostState,
+                                onBack = viewModel::popStatusDetail,
+                                onOpenMedia = { items, idx -> viewModel.openMedia(items, idx, activeDetail.user.screenName) },
+                                onOpenArticle = viewModel::openArticle,
+                                onOpenRetweet = { rt -> viewModel.openStatusDetail(rt) },
+                                onToggleLike = viewModel::toggleLike,
+                                onToggleFavorite = viewModel::toggleFavorite,
+                                onCopyText = { txt ->
+                                    clipboardManager.setText(AnnotatedString(txt))
+                                    viewModel.notifyMessage("已复制正文内容")
+                                },
+                                onSearchKeyword = { kw -> onOpenSearch(kw) },
+                                onBlockUser = viewModel::blockUser,
+                                onBlockSource = viewModel::blockSource,
+                                onQuickKeywordBlock = viewModel::openQuickKeywordDialog,
+                                onOpenFullCommentComposer = onOpenCommentComposer,
+                                onOpenFullRepostComposer = onOpenRepostComposer,
+                                onOpenUserProfile = { u -> onOpenUserProfile(u.uid, u.screenName, u) },
+                                onOpenMention = { nick -> onOpenUserProfile(null, nick, null) },
+                                onOpenTopic = { topic -> onOpenSearch("#$topic#") },
+                                onOpenLink = onOpenLink,
+                                onToast = viewModel::notifyMessage,
+                                subCommentGalleryContent = { items, idx, dismiss ->
+                                    MediaGalleryOverlay(
+                                        items = items,
+                                        initialIndex = idx,
+                                        imageQualityTier = state.preferences.galleryImageQuality.tier,
+                                        okHttpClient = imageOkHttpClient,
+                                        onOpenVideo = { video -> viewModel.openVideo(video) },
+                                        onDismiss = dismiss,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+        // Bottom sheets & Dialogs
+        if (state.showAccountManager) {
+            AccountManagerSheet(
+                accounts = state.accounts,
+                onSwitchAccount = viewModel::switchAccount,
+                onAddAccount = { viewModel.openWebLogin(WebLoginMode.ADD_ACCOUNT) },
+                onReauthActive = { viewModel.openWebLogin(WebLoginMode.REAUTH) },
+                onRemoveAccount = viewModel::removeAccount,
+                onDismiss = viewModel::closeAccountManager,
+            )
+        }
+
+        if (state.showGroupPicker) {
+            GroupPickerSheet(
+                groups = state.groups,
+                currentGroup = state.currentGroup,
+                onSelectGroup = viewModel::selectGroup,
+                onDismiss = { viewModel.setGroupPickerVisible(false) },
+            )
+        }
+
+        if (state.showUnreadGroupDialog) {
+            AlertDialog(
+                onDismissRequest = viewModel::dismissUnreadGroupDialog,
+                title = { Text("关于“未读微博”分组") },
+                text = { Text("微博官方未读池按热度与互动权重排序，而非严格时间倒序；该提示仅展示一次。") },
+                confirmButton = {
+                    Button(onClick = viewModel::dismissUnreadGroupDialog) { Text("知道了") }
+                },
+            )
+        }
+
+        if (state.showReselectHintDialog) {
+            AlertDialog(
+                onDismissRequest = viewModel::dismissReselectHintDialog,
+                title = { Text("小技巧：重复点当前 Tab") },
+                text = { Text("您刚才从下方快速回到了顶部；再次点击当前 Tab 将精确跳回刚才阅读的那一条。可在“设置与手势”中改为直接刷新。") },
+                confirmButton = {
+                    Button(onClick = viewModel::dismissReselectHintDialog) { Text("明白了") }
+                },
+            )
+        }
+
+        if (state.showBlacklistSheet) {
+            BlacklistManagerSheet(
+                rules = state.blacklistRules,
+                onAddRule = { type, pattern -> viewModel.addBlacklistRule(type, pattern) },
+                onDeleteRule = viewModel::removeBlacklistRule,
+                onDismiss = { viewModel.setBlacklistSheetVisible(false) },
+            )
+        }
+
+        if (state.showSearchSheet) {
+            QuickSearchSheet(
+                query = state.searchQuery,
+                isLoading = state.searchLoading,
+                results = state.searchResults,
+                errorMessage = state.searchError,
+                hotSearches = state.hotSearches,
+                onQueryChange = viewModel::updateSearchQuery,
+                onSearch = viewModel::executeSearch,
+                onCardClick = { st ->
+                    viewModel.closeSearchSheet()
+                    viewModel.openStatusDetail(st, replaceRoot = true)
+                },
+                onMediaClick = { items, idx -> viewModel.openMedia(items, idx) },
+                onLikeClick = viewModel::toggleLike,
+                onFavoriteClick = viewModel::toggleFavorite,
+                onDismiss = viewModel::closeSearchSheet,
+            )
+        }
+
+        state.quickKeywordTarget?.let { target ->
+            QuickKeywordBlockDialog(
+                initialHint = target.textPlain.trim(),
+                onConfirm = { kw -> viewModel.addBlacklistRule(BlacklistRuleType.KEYWORD, kw) },
+                onDismiss = { viewModel.openQuickKeywordDialog(null) },
+            )
+        }
+
+        if (state.showHistorySheet) {
+            BrowseHistorySheet(
+                historyItems = state.browseHistory,
+                userHistoryItems = state.userHistory,
+                onOpenMid = viewModel::openHistoryEntry,
+                onOpenUser = { entry ->
+                    viewModel.setHistorySheetVisible(false)
+                    onOpenUserProfile(
+                        entry.uid,
+                        entry.screenName,
+                        WeiboUser(uid = entry.uid, screenName = entry.screenName, avatarUrl = entry.avatarUrl),
+                    )
+                },
+                onClearAll = viewModel::clearBrowseHistory,
+                onClearUserHistory = viewModel::clearUserHistory,
+                onDismiss = { viewModel.setHistorySheetVisible(false) },
+            )
+        }
+
+        if (renderFullscreenMediaOverlays && state.activeArticleUrl != null) {
+            LongArticleReaderScreen(
+                title = state.activeArticleTitle,
+                articleUrl = state.activeArticleUrl!!,
+                isLoading = state.articleLoading,
+                articleDetail = state.articleDetail,
+                errorMessage = state.articleError,
+                onRetry = viewModel::retryArticle,
+                onOpenImage = { items, idx -> viewModel.openMedia(items, idx, state.activeArticleTitle) },
+                onBack = viewModel::closeArticle,
+            )
+        }
+
+        if (renderFullscreenMediaOverlays && state.galleryItems.isNotEmpty()) {
+            MediaGalleryOverlay(
+                items = state.galleryItems,
+                initialIndex = state.galleryInitialIndex,
+                imageQualityTier = state.preferences.galleryImageQuality.tier,
+                okHttpClient = imageOkHttpClient,
+                onOpenVideo = { video -> viewModel.openVideo(video) },
+                onDismiss = viewModel::closeGallery,
+            )
+        }
+
+        if (renderFullscreenMediaOverlays) {
+            state.activeVideoItem?.let { video ->
+                VideoPlayerOverlay(
+                    videoUrl = video.videoUrl.orEmpty(),
+                    videoQualities = video.videoQualities,
+                    videoSubtitles = video.videoSubtitles,
+                    videoKey = video.id,
+                    title = state.activeVideoTitle,
+                    okHttpClient = imageOkHttpClient,
+                    videoPipBridge = videoPipBridge,
+                    onDismiss = viewModel::closeVideo,
+                )
+            }
+
+            state.webLoginMode?.let { mode ->
+                WeiboWebLoginScreen(
+                    mode = mode,
+                    statusMessage = state.webLoginMessage,
+                    isVerifying = state.isVerifyingLogin,
+                    onSubmitCookies = viewModel::submitWebLoginCookies,
+                    onClose = viewModel::closeWebLogin,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Minimalist 54dp top bar (zero bottom divider):
+ * - Feed tab: "关注" / "热门" segment tabs with sliding 4dp red accent dot + blue circular search button on right.
+ * - Notifications tab: "通知" title + blue circular search button.
+ * - Mine tab: "我的" title + tactile account pill.
+ */
+@Composable
+private fun MinimalHomeTopBar(
+    activeDockTab: BottomDockTab,
+    isHotSelected: Boolean,
+    currentGroup: TimelineGroup,
+    isOnline: Boolean,
+    onSelectFollowing: () -> Unit,
+    onSelectHot: () -> Unit,
+    onDoubleTap: () -> Unit,
+    onSearchClick: () -> Unit,
+) {
+    val tokens = FolioDesign.tokens
+    val density = LocalDensity.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(tokens.canvas)
+            .statusBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(TOP_HEADER_HEIGHT)
+                .pointerInput(activeDockTab) {
+                    detectTapGestures(onDoubleTap = { onDoubleTap() })
+                }
+                .padding(horizontal = tokens.gutter),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            when (activeDockTab) {
+                BottomDockTab.FEED -> {
+                    var followCenterX by remember { mutableFloatStateOf(0f) }
+                    var hotCenterX by remember { mutableFloatStateOf(0f) }
+                    val targetDotX = if (isHotSelected) hotCenterX else followCenterX
+                    val animatedDotX by animateFloatAsState(
+                        targetValue = targetDotX,
+                        animationSpec = tween(340, easing = FolioEaseOut),
+                        label = "segmentDotX",
+                    )
+
+                    val followingLabel = if (currentGroup.gid == TimelineGroup.DEFAULT_ALL.gid) {
+                        "关注"
+                    } else {
+                        currentGroup.title.take(6)
+                    }
+
+                    Box(modifier = Modifier.weight(1f, fill = false)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(24.dp),
+                        ) {
+                            Text(
+                                text = followingLabel,
+                                style = MaterialTheme.typography.titleLarge,
+                                color = if (!isHotSelected) tokens.inkPrimary else tokens.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .onGloballyPositioned { coords ->
+                                        followCenterX = coords.positionInParent().x + coords.size.width / 2f
+                                    }
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = onSelectFollowing,
+                                    )
+                                    .padding(top = 4.dp, bottom = 10.dp),
+                            )
+
+                            Text(
+                                text = "热门",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = if (isHotSelected) tokens.inkPrimary else tokens.inkSecondary,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .onGloballyPositioned { coords ->
+                                        hotCenterX = coords.positionInParent().x + coords.size.width / 2f
+                                    }
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = onSelectHot,
+                                    )
+                                    .padding(top = 4.dp, bottom = 10.dp),
+                            )
+
+                            if (!isOnline) {
+                                Text(
+                                    text = "离线",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.accent,
+                                    modifier = Modifier.padding(bottom = 6.dp),
+                                )
+                            }
+                        }
+
+                        if (animatedDotX > 0f) {
+                            val dotOffsetDp = with(density) { animatedDotX.toDp() - 2.dp }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .offset(x = dotOffsetDp, y = (-2).dp)
+                                    .size(4.dp)
+                                    .clip(CircleShape)
+                                    .background(tokens.accent),
+                            )
+                        }
+                    }
+
+                    // Blue circular search button with tactile shadow
+                    FolioCircleIconButton(
+                        icon = Icons.Rounded.Search,
+                        contentDescription = "搜索微博",
+                        onClick = onSearchClick,
+                        size = 38.dp,
+                        iconSize = 19.dp,
+                        containerColor = tokens.searchBlue,
+                        pressedColor = tokens.searchBluePressed,
+                        contentColor = Color.White,
+                        borderColor = Color.Transparent,
+                        elevation = 4.dp,
+                        shadowTint = tokens.searchBlue.copy(alpha = 0.34f),
+                    )
+                }
+
+                BottomDockTab.NOTIFICATIONS -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "通知",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = tokens.inkPrimary,
+                        )
+                        if (!isOnline) {
+                            Text(
+                                text = "离线",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.accent,
+                            )
+                        }
+                    }
+                    FolioCircleIconButton(
+                        icon = Icons.Rounded.Search,
+                        contentDescription = "搜索微博",
+                        onClick = onSearchClick,
+                        size = 38.dp,
+                        iconSize = 19.dp,
+                        containerColor = tokens.searchBlue,
+                        pressedColor = tokens.searchBluePressed,
+                        contentColor = Color.White,
+                        borderColor = Color.Transparent,
+                        elevation = 4.dp,
+                        shadowTint = tokens.searchBlue.copy(alpha = 0.34f),
+                    )
+                }
+
+                BottomDockTab.MINE -> {
+                    Text(
+                        text = "我的",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = tokens.inkPrimary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Anchored Frosted Group Popover (`UI_DESIGN_SYSTEM.md` §4.1):
+ * 196dp wide, 16dp radius, glass popover surface, 6dp red dot on selected item.
+ */
+@Composable
+private fun GroupFilterPopover(
+    groups: List<TimelineGroup>,
+    currentGroup: TimelineGroup,
+    onSelectGroup: (TimelineGroup) -> Unit,
+) {
+    val tokens = FolioDesign.tokens
+    Column(
+        modifier = Modifier
+            .width(196.dp)
+            .shadow(
+                elevation = 14.dp,
+                shape = RoundedCornerShape(16.dp),
+                ambientColor = Color.Black.copy(alpha = if (tokens.isDark) 0.55f else 0.10f),
+                spotColor = Color.Black.copy(alpha = if (tokens.isDark) 0.70f else 0.14f),
+            )
+            .clip(RoundedCornerShape(16.dp))
+            .background(tokens.glassPopover)
+            .border(0.75.dp, tokens.glassBorder, RoundedCornerShape(16.dp))
+            .padding(6.dp),
+    ) {
+        groups.take(10).forEach { group ->
+            val selected = group.gid == currentGroup.gid
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(11.dp))
+                    .clickable { onSelectGroup(group) }
+                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = group.title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = tokens.inkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (selected) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(tokens.accent),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Floating Frosted Pill Bottom Dock (`UI_DESIGN_SYSTEM.md` §3.3):
+ * 54dp pill, 4dp inset, sliding raised white/dark active capsule, zero solid backdrop plate.
+ */
+@Composable
+private fun FloatingBottomDock(
+    selectedTab: BottomDockTab,
+    pagePosition: Float,
+    unreadCount: Int,
+    backdropLayer: GraphicsLayer,
+    stageRootOffset: Offset,
+    onSelectTab: (BottomDockTab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = FolioDesign.tokens
+    val density = LocalDensity.current
+    val tabs = BottomDockTab.entries
+    var dockRootOffset by remember { mutableStateOf(Offset.Zero) }
+
+    Box(
+        modifier = modifier
+            .height(54.dp)
+            .onGloballyPositioned { coords -> dockRootOffset = coords.positionInRoot() }
+            .folioFrostedDockShadow(),
+    ) {
+        FolioFrostedDockBackdrop(
+            backdropLayer = backdropLayer,
+            backdropOffset = dockRootOffset - stageRootOffset,
+            modifier = Modifier.matchParentSize(),
+        )
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(4.dp),
+        ) {
+            val segmentWidth = maxWidth / tabs.size
+            val segmentWidthPx = with(density) { segmentWidth.toPx() }
+
+            // 1:1 HTML `.dock-pill-bg` sliding raised active pill (tracks pager drag 1:1)
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset((segmentWidthPx * pagePosition).roundToInt(), 0) }
+                    .width(segmentWidth)
+                    .fillMaxHeight()
+                    .folioDockActivePill(),
+            )
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                tabs.forEach { tab ->
+                    val isSelected = selectedTab == tab
+                    val contentColor = if (isSelected) tokens.inkPrimary else tokens.inkSecondary
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { onSelectTab(tab) },
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Box {
+                            Icon(
+                                imageVector = dockTabIcon(tab, isSelected),
+                                contentDescription = tab.label,
+                                tint = contentColor,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            if (tab == BottomDockTab.NOTIFICATIONS && unreadCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 2.dp, y = (-1).dp)
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(tokens.semanticRed),
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 13.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = contentColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeFab(
+    fabMode: FabMode,
+    onSwitchGroup: () -> Unit,
+    onRefresh: () -> Unit,
+    onCompose: () -> Unit,
+) {
+    val tokens = FolioDesign.tokens
+    val ctaShadow = if (tokens.isDark) {
+        tokens.accent.copy(alpha = 0.40f)
+    } else {
+        tokens.accent.copy(alpha = 0.34f)
+    }
+    when (fabMode) {
+        FabMode.HIDDEN -> Unit
+        FabMode.SWITCH_GROUP -> FolioCircleIconButton(
+            icon = Icons.Rounded.SwapVert,
+            contentDescription = "切换分组",
+            onClick = onSwitchGroup,
+            size = 38.dp,
+            iconSize = 19.dp,
+            containerColor = tokens.accent,
+            pressedColor = tokens.accentPressed,
+            contentColor = Color.White,
+            borderColor = Color.Transparent,
+            elevation = 4.dp,
+            shadowTint = ctaShadow,
+        )
+        FabMode.REFRESH -> FolioCircleIconButton(
+            icon = Icons.Rounded.Refresh,
+            contentDescription = "刷新",
+            onClick = onRefresh,
+            size = 38.dp,
+            iconSize = 19.dp,
+            containerColor = tokens.accent,
+            pressedColor = tokens.accentPressed,
+            contentColor = Color.White,
+            borderColor = Color.Transparent,
+            elevation = 4.dp,
+            shadowTint = ctaShadow,
+        )
+        FabMode.COMPOSE -> FolioCircleIconButton(
+            icon = Icons.Rounded.Add,
+            contentDescription = "发微博",
+            onClick = onCompose,
+            size = 38.dp,
+            iconSize = 20.dp,
+            containerColor = tokens.accent,
+            pressedColor = tokens.accentPressed,
+            contentColor = Color.White,
+            borderColor = Color.Transparent,
+            elevation = 4.dp,
+            shadowTint = ctaShadow,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TimelineFeedContent(
+    feed: TabFeedUiState,
+    listState: LazyListState,
+    scrollIdleLoadImage: Boolean,
+    showFastRepost: Boolean,
+    selectedMid: String?,
+    topInsetExtra: Dp,
+    bottomInsetExtra: Dp,
+    emptyMessage: String,
+    headerContent: (@Composable () -> Unit)? = null,
+    onRefresh: () -> Unit,
+    onLoadMore: () -> Unit,
+    onLoginClick: () -> Unit,
+    onCardClick: (WeiboStatus) -> Unit,
+    onEditedBadgeClick: (WeiboStatus) -> Unit,
+    onMediaClick: (List<WeiboMediaItem>, Int) -> Unit,
+    onArticleClick: (WeiboStatus) -> Unit,
+    onRetweetClick: (WeiboStatus) -> Unit,
+    onLikeClick: (WeiboStatus) -> Unit,
+    onFavoriteClick: (WeiboStatus) -> Unit,
+    onFastRepostClick: (WeiboStatus) -> Unit,
+    onRepostClick: ((WeiboStatus) -> Unit)? = null,
+    onBlockUser: (WeiboStatus) -> Unit,
+    onBlockSource: (WeiboStatus) -> Unit,
+    onCopyText: (WeiboStatus) -> Unit,
+    onQuickKeywordBlock: (WeiboStatus) -> Unit,
+    onUserClick: (WeiboUser) -> Unit,
+    onMentionClick: (String) -> Unit,
+    onTopicClick: (String) -> Unit,
+    onLinkClick: (String) -> Unit,
+) {
+    LaunchedEffect(listState, feed.statuses.size, feed.hasMore, feed.isLoadingMore) {
+        snapshotFlow {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val total = listState.layoutInfo.totalItemsCount
+            total > 0 && lastVisible >= total - 3
+        }.collect { nearBottom ->
+            if (nearBottom && feed.hasMore && !feed.isLoadingMore && !feed.isRefreshing) {
+                onLoadMore()
+            }
+        }
+    }
+
+    val pauseImages = scrollIdleLoadImage && listState.isScrollInProgress
+    val haptics = rememberFolioHaptics()
+    val pullRefreshState = rememberPullToRefreshState()
+
+    LaunchedEffect(pullRefreshState) {
+        snapshotFlow { pullRefreshState.distanceFraction >= 1f }
+            .distinctUntilChanged()
+            .drop(1)
+            .collect { ready ->
+                if (ready && !feed.isRefreshing) {
+                    haptics.confirm()
+                }
+            }
+    }
+
+    FolioStateContainer(
+        state = feed.loadState,
+        errorMessage = feed.errorMessage,
+        emptyMessage = emptyMessage,
+        requiresLogin = feed.requiresLogin,
+        onRetry = onRefresh,
+        onLoginClick = onLoginClick,
+    ) {
+        PullToRefreshBox(
+            state = pullRefreshState,
+            isRefreshing = feed.isRefreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier.fillMaxSize(),
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullRefreshState,
+                    isRefreshing = feed.isRefreshing,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = topInsetExtra),
+                )
+            },
+        ) {
+            val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(FolioDesign.tokens.canvas),
+                contentPadding = PaddingValues(
+                    top = topInsetExtra,
+                    bottom = bottomInsetExtra + navBarBottom,
+                ),
+            ) {
+                if (headerContent != null) {
+                    item(key = "header_strip") {
+                        headerContent()
+                    }
+                }
+                items(feed.statuses, key = { it.mid }) { status ->
+                    WeiboStatusCard(
+                        status = status,
+                        pauseImageLoading = pauseImages,
+                        isSelected = selectedMid != null && status.mid == selectedMid,
+                        showFastRepost = showFastRepost,
+                        onCardClick = onCardClick,
+                        onEditedBadgeClick = onEditedBadgeClick,
+                        onMediaClick = onMediaClick,
+                        onArticleClick = onArticleClick,
+                        onRetweetClick = onRetweetClick,
+                        onLikeClick = onLikeClick,
+                        onFavoriteClick = onFavoriteClick,
+                        onFastRepostClick = onFastRepostClick,
+                        onRepostClick = onRepostClick,
+                        onBlockUser = onBlockUser,
+                        onBlockSource = onBlockSource,
+                        onCopyText = onCopyText,
+                        onQuickKeywordBlock = onQuickKeywordBlock,
+                        onUserClick = onUserClick,
+                        onMentionClick = onMentionClick,
+                        onTopicClick = onTopicClick,
+                        onLinkClick = onLinkClick,
+                    )
+                }
+                if (feed.isLoadingMore) {
+                    item(key = "loading_more_footer") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.dp,
+                                color = FolioDesign.tokens.inkSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HotSearchStrip(
+    items: List<HotSearchItem>,
+    onItemClick: (HotSearchItem) -> Unit,
+) {
+    val tokens = FolioDesign.tokens
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(tokens.canvas),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = tokens.gutter, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "实时热搜",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = tokens.inkSecondary,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items.forEach { item ->
+                    val prefix = if (item.rank == 0) "顶" else "${item.rank}"
+                    Row(
+                        modifier = Modifier
+                            .folioRaisedSurface(
+                                shape = CircleShape,
+                                backgroundColor = tokens.surface,
+                                borderColor = tokens.hairline,
+                                elevation = 1.dp,
+                            )
+                            .clickable { onItemClick(item) }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = prefix,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = if (item.rank in 0..3) tokens.accent else tokens.inkSecondary,
+                        )
+                        Text(
+                            text = item.word,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.inkPrimary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+        FolioHairlineDivider(modifier = Modifier.padding(horizontal = tokens.gutter))
+    }
+}
+
+private fun dockTabIcon(tab: BottomDockTab, selected: Boolean) = when (tab) {
+    BottomDockTab.FEED -> if (selected) Icons.AutoMirrored.Rounded.Article else Icons.AutoMirrored.Outlined.Article
+    BottomDockTab.NOTIFICATIONS -> if (selected) Icons.Rounded.Notifications else Icons.Outlined.Notifications
+    BottomDockTab.MINE -> if (selected) Icons.Rounded.Person else Icons.Outlined.Person
+}
