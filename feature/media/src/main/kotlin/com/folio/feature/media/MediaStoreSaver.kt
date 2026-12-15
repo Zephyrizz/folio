@@ -51,14 +51,19 @@ object MediaStoreSaver {
             if (item.type == WeiboMediaType.GIF) {
                 candidates += sinaimgBucketRegex.replace(sinaimgSeed) { m -> "${m.groupValues[1]}large/" }
             } else {
-                candidates += sinaimgBucketRegex.replace(sinaimgSeed) { m -> "${m.groupValues[1]}oslarge/" }
                 candidates += sinaimgBucketRegex.replace(sinaimgSeed) { m -> "${m.groupValues[1]}large/" }
+                candidates += sinaimgBucketRegex.replace(sinaimgSeed) { m -> "${m.groupValues[1]}woriginal/" }
                 candidates += sinaimgBucketRegex.replace(sinaimgSeed) { m -> "${m.groupValues[1]}mw2000/" }
             }
         }
-        if (primary.isNotBlank()) candidates += primary
-        if (large.isNotBlank()) candidates += large
-        if (thumb.isNotBlank()) candidates += thumb
+        fun addSafeFallback(url: String) {
+            if (url.isNotBlank() && !url.contains("/oslarge/", ignoreCase = true)) {
+                candidates += url
+            }
+        }
+        addSafeFallback(primary)
+        addSafeFallback(large)
+        addSafeFallback(thumb)
         return candidates.toList()
     }
 

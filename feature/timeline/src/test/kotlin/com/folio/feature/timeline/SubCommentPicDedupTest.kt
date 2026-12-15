@@ -21,7 +21,7 @@ class SubCommentPicDedupTest {
         type = WeiboMediaType.IMAGE,
         thumbnailUrl = "https://wx1.sinaimg.cn/orj360/$id.jpg",
         largeUrl = "https://wx1.sinaimg.cn/large/$id.jpg",
-        originalUrl = "https://wx1.sinaimg.cn/oslarge/$id.jpg",
+        originalUrl = "https://wx1.sinaimg.cn/large/$id.jpg",
     )
 
     private fun comment(id: String, picItem: WeiboMediaItem? = null) = WeiboComment(

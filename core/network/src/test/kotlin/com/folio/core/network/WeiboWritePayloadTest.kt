@@ -98,6 +98,6 @@ class WeiboWritePayloadTest {
         assertEquals(2, page.comments.size)
         assertNull(page.comments[0].picItem)
         assertEquals("ownPid888", page.comments[1].picItem?.id)
-        assertTrue(page.comments[1].picItem?.originalUrl?.contains("/oslarge/ownPid888.jpg") == true)
+        assertTrue(page.comments[1].picItem?.originalUrl?.contains("/large/ownPid888.jpg") == true)
     }
 }

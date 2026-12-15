@@ -835,16 +835,16 @@ object WeiboJsonParser {
     }
 
     /**
-     * Web "download original" serves the untouched upload from the `oslarge` size bucket,
-     * while `large`/`mw2000`/`orj1080` are re-encoded or capped. Only applies to static sinaimg images.
+     * `sinaimg.cn/oslarge/` returns HTTP 200 with a silently downscaled 690px (`mw690`) image on modern CDN.
+     * True full-resolution originals live under `/large/` (matching Weibo web `largest.url` and legacy Share `UB.O0000O0o`).
      */
     private fun toUntouchedOriginalUrl(url: String, type: WeiboMediaType): String {
-        if (type != WeiboMediaType.IMAGE) return url
-        return sinaimgSizeSegmentRegex.replace(url) { m -> "${m.groupValues[1]}oslarge/" }
+        if (type != WeiboMediaType.IMAGE && type != WeiboMediaType.LIVE_PHOTO) return url
+        return sinaimgSizeSegmentRegex.replace(url) { m -> "${m.groupValues[1]}large/" }
     }
 
     private val sinaimgSizeSegmentRegex = Regex(
-        """^(https://[A-Za-z0-9.\-]*sinaimg\.cn/)(?:thumb\d+|thumbnail|bmiddle|small|square|mw\d+|orj\d+|large|woriginal|wap\d+|crop\.[^/]+|middle|original|largest)/""",
+        """^(https://[A-Za-z0-9.\-]*sinaimg\.cn/)(?:thumb\d+|thumbnail|bmiddle|small|square|mw\d+|orj\d+|large|oslarge|woriginal|wap\d+|crop\.[^/]+|middle|original|largest)/""",
     )
 
     private data class VideoQualityCandidate(

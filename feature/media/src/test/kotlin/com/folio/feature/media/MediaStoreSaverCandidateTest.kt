@@ -9,7 +9,7 @@ import org.junit.Test
 class MediaStoreSaverCandidateTest {
 
     @Test
-    fun `static image upgrades orj960 to oslarge, large, mw2000 before fallback`() {
+    fun `static image upgrades orj960 and strips oslarge into large, woriginal, mw2000`() {
         val item = WeiboMediaItem(
             id = "p1",
             type = WeiboMediaType.IMAGE,
@@ -19,10 +19,11 @@ class MediaStoreSaverCandidateTest {
         )
 
         val candidates = MediaStoreSaver.buildOriginalImageCandidates(item)
+        assertFalse(candidates.any { it.contains("/oslarge/") })
         assertEquals(
             listOf(
-                "https://wx1.sinaimg.cn/oslarge/p1.jpg",
                 "https://wx1.sinaimg.cn/large/p1.jpg",
+                "https://wx1.sinaimg.cn/woriginal/p1.jpg",
                 "https://wx1.sinaimg.cn/mw2000/p1.jpg",
                 "https://wx1.sinaimg.cn/orj960/p1.jpg",
                 "https://wx1.sinaimg.cn/orj360/p1.jpg",
@@ -32,7 +33,7 @@ class MediaStoreSaverCandidateTest {
     }
 
     @Test
-    fun `live photo static save also resolves oslarge, large, mw2000`() {
+    fun `live photo static save also resolves large, woriginal, mw2000`() {
         val item = WeiboMediaItem(
             id = "lp1",
             type = WeiboMediaType.LIVE_PHOTO,
@@ -43,10 +44,11 @@ class MediaStoreSaverCandidateTest {
         )
 
         val candidates = MediaStoreSaver.buildOriginalImageCandidates(item)
+        assertFalse(candidates.any { it.contains("/oslarge/") })
         assertEquals(
             listOf(
-                "https://wx2.sinaimg.cn/oslarge/lp1.jpg",
                 "https://wx2.sinaimg.cn/large/lp1.jpg",
+                "https://wx2.sinaimg.cn/woriginal/lp1.jpg",
                 "https://wx2.sinaimg.cn/mw2000/lp1.jpg",
                 "https://wx2.sinaimg.cn/orj960/lp1.jpg",
                 "https://wx2.sinaimg.cn/orj360/lp1.jpg",

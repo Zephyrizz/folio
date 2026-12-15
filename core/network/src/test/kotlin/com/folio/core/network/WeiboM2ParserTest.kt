@@ -249,7 +249,7 @@ class WeiboM2ParserTest {
         val imgItem = WeiboJsonParser.parseTimelinePage(Json.parseToJsonElement(imgJson).jsonObject).statuses.first().mediaItems.first()
         assertEquals("https://wx1.sinaimg.cn/wap360/a.jpg", imgItem.imageUrlForTier(0))
         assertEquals("https://wx1.sinaimg.cn/orj960/a.jpg", imgItem.imageUrlForTier(1))
-        assertEquals("https://wx1.sinaimg.cn/oslarge/a.jpg", imgItem.imageUrlForTier(2))
+        assertEquals("https://wx1.sinaimg.cn/large/a.jpg", imgItem.imageUrlForTier(2))
     }
 
     @Test
@@ -289,7 +289,7 @@ class WeiboM2ParserTest {
         val page = WeiboJsonParser.parseCommentsPage(Json.parseToJsonElement(commentJson).jsonObject)
         assertEquals(2, page.comments.size)
         assertEquals("看看图", page.comments[0].textPlain)
-        assertEquals("https://wx1.sinaimg.cn/oslarge/pid123.jpg", page.comments[0].picItem?.originalUrl)
+        assertEquals("https://wx1.sinaimg.cn/large/pid123.jpg", page.comments[0].picItem?.originalUrl)
         assertEquals("", page.comments[1].textPlain)
         assertEquals("https://wx1.sinaimg.cn/large/007abcGY.jpg", page.comments[1].picItem?.largeUrl)
     }
@@ -477,7 +477,7 @@ class WeiboM2ParserTest {
 
         val l2 = statuses[1].links.first { it.shortUrl.contains("AXyqInfo") }
         assertTrue(l2.isImage)
-        assertEquals("https://wx1.sinaimg.cn/oslarge/p22.jpg", l2.imageItem?.originalUrl)
+        assertEquals("https://wx1.sinaimg.cn/large/p22.jpg", l2.imageItem?.originalUrl)
 
         assertTrue(statuses[2].textPlain.contains("https://wx4.sinaimg.cn/large/mhtml.jpg"))
         val l3 = statuses[2].links.first { it.isImage }
@@ -653,8 +653,8 @@ class WeiboM2ParserTest {
         assertEquals(2, link.resolvedImageItems.size)
         assertEquals("picA", link.resolvedImageItems[0].id)
         assertEquals("picB", link.resolvedImageItems[1].id)
-        assertEquals("https://wx1.sinaimg.cn/oslarge/picA.jpg", link.resolvedImageItems[0].originalUrl)
-        assertEquals("https://wx2.sinaimg.cn/oslarge/picB.jpg", link.resolvedImageItems[1].originalUrl)
+        assertEquals("https://wx1.sinaimg.cn/large/picA.jpg", link.resolvedImageItems[0].originalUrl)
+        assertEquals("https://wx2.sinaimg.cn/large/picB.jpg", link.resolvedImageItems[1].originalUrl)
         assertTrue(parsed.mediaItems.isEmpty())
 
         val repostOuterPicsJson = """
@@ -796,7 +796,7 @@ class WeiboM2ParserTest {
         val status = WeiboJsonParser.parseStatusDetail(Json.parseToJsonElement(jsonText).jsonObject)!!
         val media = status.mediaItems.first()
         assertEquals("https://wx1.sinaimg.cn/mw2000/p100.jpg", media.largeUrl)
-        assertEquals("https://wx1.sinaimg.cn/oslarge/p100.jpg", media.originalUrl)
+        assertEquals("https://wx1.sinaimg.cn/large/p100.jpg", media.originalUrl)
     }
 
     @Test
