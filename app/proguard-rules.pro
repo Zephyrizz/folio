@@ -18,6 +18,8 @@
 # Retrofit API interfaces
 -keep interface com.folio.core.network.WeiboMobileWebApi { *; }
 -keep interface com.folio.core.network.WeiboWebAjaxApi { *; }
+-keep interface com.folio.core.network.WeiboChatApi { *; }
+-keep interface com.folio.core.network.WeiboRemindApi { *; }
 
 # WorkManager Workers instantiated via reflection
 -keepclassmembers class * extends androidx.work.ListenableWorker {
