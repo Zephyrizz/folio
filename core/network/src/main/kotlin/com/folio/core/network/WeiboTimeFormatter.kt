@@ -130,4 +130,13 @@ object WeiboTimeFormatter {
         }
         return formatExactDateTime(fallback, zoneId).ifBlank { fallback }
     }
+
+    fun formatYearMonth(
+        epochMillis: Long,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): String? {
+        if (epochMillis <= 0L) return null
+        val dt = Instant.ofEpochMilli(epochMillis).atZone(zoneId)
+        return "${dt.year}年${dt.monthValue}月"
+    }
 }

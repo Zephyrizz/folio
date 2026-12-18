@@ -120,10 +120,15 @@ import com.folio.feature.media.VideoPlayerOverlay
 import com.folio.feature.settings.CacheStorageManager
 import com.folio.feature.settings.ImportBackupPassphraseDialog
 import com.folio.feature.settings.SettingsScreen
+import com.folio.feature.timeline.FollowGroupManagerScreen
 import com.folio.feature.timeline.HomeScreen
 import com.folio.feature.timeline.HomeTab
 import com.folio.feature.timeline.TimelineViewModel
 import com.folio.feature.timeline.TimelineViewModelFactory
+import com.folio.feature.timeline.chat.DirectMessageChatScreen
+import com.folio.feature.timeline.chat.DirectMessageChatViewModel
+import com.folio.feature.timeline.chat.DirectMessageChatViewModelFactory
+import com.folio.feature.timeline.chat.StrangerInboxScreen
 import com.folio.feature.timeline.detail.LongArticleReaderScreen
 import com.folio.feature.timeline.detail.StatusDetailScreen
 import java.text.SimpleDateFormat
@@ -164,6 +169,13 @@ private sealed class DiscoveryOverlayRoute(open val id: Long) {
         val status: WeiboStatus,
         val openEditHistory: Boolean = false,
         val anchorCommentId: String? = null,
+    ) : DiscoveryOverlayRoute(id)
+    data class StrangerInbox(override val id: Long) : DiscoveryOverlayRoute(id)
+    data class DirectMessageChat(
+        override val id: Long,
+        val peerUid: String,
+        val peerUser: WeiboUser,
+        val isStranger: Boolean = false,
     ) : DiscoveryOverlayRoute(id)
 }
 
@@ -279,6 +291,7 @@ class MainActivity : ComponentActivity() {
 
             var showM05Diagnostics by remember { mutableStateOf(false) }
             var showSettings by remember { mutableStateOf(false) }
+            var showGroupManager by remember { mutableStateOf(false) }
             var showDraftBox by remember { mutableStateOf(false) }
             var pendingBackupExportContent by remember { mutableStateOf<String?>(null) }
             var pendingBackupImportText by remember { mutableStateOf<String?>(null) }
@@ -536,6 +549,7 @@ class MainActivity : ComponentActivity() {
                     } else {
                         val hasOpaquePushLayer = overlayStack.any { it !is DiscoveryOverlayRoute.QrScanner } ||
                             showSettings ||
+                            showGroupManager ||
                             showM05Diagnostics ||
                             showDraftBox ||
                             timelineState.activeArticleUrl != null
@@ -557,6 +571,7 @@ class MainActivity : ComponentActivity() {
                             videoPipBridge = appContainer.videoPipBridge,
                             imageOkHttpClient = appContainer.networkClient.imageOkHttpClient,
                             onOpenSettings = { showSettings = true },
+                            onOpenGroupManager = { showGroupManager = true },
                             onOpenComposer = { launchComposer(ComposerLaunchRequest(type = ComposerType.ORIGINAL)) },
                             onOpenDraftBox = { showDraftBox = true },
                             onOpenRepostComposer = { status, draftText ->
@@ -619,6 +634,22 @@ class MainActivity : ComponentActivity() {
                                 pushOverlay(DiscoveryOverlayRoute.QrScanner(nextOverlayId()))
                             },
                             onOpenLink = { url -> openUrlSmart(url) },
+                            onOpenDirectMessage = { peerUser, isStranger ->
+                                pushOverlay(
+                                    DiscoveryOverlayRoute.DirectMessageChat(
+                                        id = nextOverlayId(),
+                                        peerUid = peerUser.uid,
+                                        peerUser = peerUser,
+                                        isStranger = isStranger,
+                                    ),
+                                )
+                            },
+                            onOpenStrangerInbox = {
+                                pushOverlay(DiscoveryOverlayRoute.StrangerInbox(nextOverlayId()))
+                            },
+                            onOpenWebChat = {
+                                pushOverlay(DiscoveryOverlayRoute.InAppBrowser(nextOverlayId(), "https://api.weibo.com/chat"))
+                            },
                             onToggleUnreadPolling = { enabled, intervalMinutes ->
                                 if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                                     ContextCompat.checkSelfPermission(
@@ -637,6 +668,42 @@ class MainActivity : ComponentActivity() {
                             renderFullscreenMediaOverlays = false,
                             onMoveTaskToBack = { moveTaskToBack(true) },
                         )
+                        }
+
+                        AnimatedVisibility(
+                            visible = showGroupManager,
+                            enter = FolioMotion.pushEnter(),
+                            exit = FolioMotion.popExit(),
+                        ) {
+                            BackHandler(
+                                enabled = overlayStack.isEmpty() &&
+                                    !showSettings &&
+                                    !showM05Diagnostics &&
+                                    !showDraftBox &&
+                                    !timelineState.showAccountManager &&
+                                    timelineState.webLoginMode == null &&
+                                    activeComposerSession == null,
+                            ) {
+                                timelineViewModel.closeGroupMemberDetail()
+                                showGroupManager = false
+                            }
+                            FollowGroupManagerScreen(
+                                viewModel = timelineViewModel,
+                                onBack = {
+                                    timelineViewModel.closeGroupMemberDetail()
+                                    showGroupManager = false
+                                },
+                                onOpenUserProfile = { uid, screenName, seedUser ->
+                                    pushOverlay(
+                                        DiscoveryOverlayRoute.UserProfile(
+                                            id = nextOverlayId(),
+                                            uid = uid,
+                                            screenName = screenName,
+                                            seedUser = seedUser,
+                                        ),
+                                    )
+                                },
+                            )
                         }
 
                         var prevOverlayDepth by remember { mutableIntStateOf(0) }
@@ -793,6 +860,16 @@ class MainActivity : ComponentActivity() {
                                                         uid = uid,
                                                         screenName = nick,
                                                         seedUser = seed,
+                                                    ),
+                                                )
+                                            },
+                                            onOpenDirectMessage = { peerUser ->
+                                                pushOverlay(
+                                                    DiscoveryOverlayRoute.DirectMessageChat(
+                                                        id = nextOverlayId(),
+                                                        peerUid = peerUser.uid,
+                                                        peerUser = peerUser,
+                                                        isStranger = false,
                                                     ),
                                                 )
                                             },
@@ -1115,6 +1192,68 @@ class MainActivity : ComponentActivity() {
                                             },
                                         )
                                     }
+
+                                    is DiscoveryOverlayRoute.StrangerInbox -> {
+                                        val dmState by timelineViewModel.dmState.collectAsStateWithLifecycle()
+                                        StrangerInboxScreen(
+                                            state = dmState.strangerInbox,
+                                            onBack = ::popOverlay,
+                                            onRefresh = {
+                                                timelineViewModel.refreshStrangerMessages(
+                                                    showRefreshSpinner = dmState.strangerInbox.conversations.isNotEmpty(),
+                                                )
+                                            },
+                                            onLoadMore = timelineViewModel::loadMoreStrangerMessages,
+                                            onMarkAllRead = timelineViewModel::markAllStrangerMessagesRead,
+                                            onOpenConversation = { conv ->
+                                                pushOverlay(
+                                                    DiscoveryOverlayRoute.DirectMessageChat(
+                                                        id = nextOverlayId(),
+                                                        peerUid = conv.peerUid,
+                                                        peerUser = conv.peerUser,
+                                                        isStranger = true,
+                                                    ),
+                                                )
+                                            },
+                                        )
+                                    }
+
+                                    is DiscoveryOverlayRoute.DirectMessageChat -> {
+                                        val chatVm: DirectMessageChatViewModel = viewModel(
+                                            key = "dm_${route.id}",
+                                            factory = DirectMessageChatViewModelFactory(
+                                                peerUid = route.peerUid,
+                                                initialPeerUser = route.peerUser,
+                                                isStranger = route.isStranger,
+                                                selfUid = timelineState.activeAccount?.uid.orEmpty(),
+                                                networkClient = appContainer.networkClient,
+                                                onConversationUpdated = timelineViewModel::onDirectMessageUpdatedLocally,
+                                            ),
+                                        )
+                                        DirectMessageChatScreen(
+                                            viewModel = chatVm,
+                                            selfUid = timelineState.activeAccount?.uid.orEmpty(),
+                                            selfAvatarUrl = timelineState.activeAccount?.avatarUrl.orEmpty(),
+                                            onBack = ::popOverlay,
+                                            onOpenUserProfile = { peer ->
+                                                pushOverlay(
+                                                    DiscoveryOverlayRoute.UserProfile(
+                                                        id = nextOverlayId(),
+                                                        uid = peer.uid,
+                                                        screenName = peer.screenName,
+                                                        seedUser = peer,
+                                                    ),
+                                                )
+                                            },
+                                            onOpenMedia = { items, idx, title ->
+                                                timelineViewModel.openMedia(items, idx, title)
+                                            },
+                                            onOpenLink = { url -> openUrlSmart(url) },
+                                            onOpenWebChat = {
+                                                pushOverlay(DiscoveryOverlayRoute.InAppBrowser(nextOverlayId(), "https://api.weibo.com/chat"))
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1212,6 +1351,7 @@ class MainActivity : ComponentActivity() {
                                         intervalMinutes = prefs.unreadPollingIntervalMinutes,
                                     )
                                 },
+                                onDmUnreadPollingChange = timelineViewModel::setDmUnreadPollingEnabled,
                                 onUnreadIntervalChange = { mins ->
                                     timelineViewModel.setUnreadPollingIntervalMinutes(mins)
                                     UnreadPollingScheduler.syncSchedule(
@@ -1448,6 +1588,7 @@ class MainActivity : ComponentActivity() {
 
                         var retainedGalleryItems by remember { mutableStateOf<List<WeiboMediaItem>>(emptyList()) }
                         var retainedGalleryIndex by remember { mutableIntStateOf(0) }
+                        val galleryStatusCache = remember { linkedMapOf<String, WeiboStatus>() }
                         if (timelineState.galleryItems.isNotEmpty()) {
                             retainedGalleryItems = timelineState.galleryItems
                             retainedGalleryIndex = timelineState.galleryInitialIndex
@@ -1464,6 +1605,44 @@ class MainActivity : ComponentActivity() {
                                     imageQualityTier = prefs.galleryImageQuality.tier,
                                     okHttpClient = appContainer.networkClient.imageOkHttpClient,
                                     onOpenVideo = { video -> timelineViewModel.openVideo(video) },
+                                    onResolveStatusCaption = { mid ->
+                                        galleryStatusCache[mid]?.textPlain ?: when (val res = appContainer.networkClient.fetchStatusDetail(mid)) {
+                                            is NetworkResult.Success -> {
+                                                galleryStatusCache[mid] = res.data
+                                                res.data.textPlain
+                                            }
+                                            is NetworkResult.Failure -> null
+                                        }
+                                    },
+                                    onOpenSourceStatus = { mid ->
+                                        timelineViewModel.closeGallery()
+                                        val cached = galleryStatusCache[mid]
+                                        if (cached != null) {
+                                            pushOverlay(
+                                                DiscoveryOverlayRoute.OverlayStatusDetail(
+                                                    id = nextOverlayId(),
+                                                    status = cached,
+                                                ),
+                                            )
+                                        } else {
+                                            scope.launch {
+                                                when (val res = appContainer.networkClient.fetchStatusDetail(mid)) {
+                                                    is NetworkResult.Success -> {
+                                                        galleryStatusCache[mid] = res.data
+                                                        pushOverlay(
+                                                            DiscoveryOverlayRoute.OverlayStatusDetail(
+                                                                id = nextOverlayId(),
+                                                                status = res.data,
+                                                            ),
+                                                        )
+                                                    }
+                                                    is NetworkResult.Failure -> {
+                                                        timelineViewModel.notifyMessage(res.error.message)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
                                     onDismiss = timelineViewModel::closeGallery,
                                 )
                             }

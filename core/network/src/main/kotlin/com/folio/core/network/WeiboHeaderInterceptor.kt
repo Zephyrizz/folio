@@ -16,6 +16,15 @@ class WeiboHeaderInterceptor(
         val builder = request.newBuilder()
 
         when {
+            host == "api.weibo.com" || host == "rm.api.weibo.com" || host == "upload.api.weibo.com" -> {
+                builder.header("User-Agent", DESKTOP_USER_AGENT)
+                builder.header("Referer", "https://api.weibo.com/chat")
+                if (request.method != "GET" && request.header("Origin") == null) {
+                    builder.header("Origin", "https://api.weibo.com")
+                }
+                builder.header("Accept", "application/json, text/plain, */*")
+            }
+
             host.endsWith("weibo.cn") -> {
                 builder.header("User-Agent", MOBILE_USER_AGENT)
                 builder.header("Referer", "https://m.weibo.cn/")

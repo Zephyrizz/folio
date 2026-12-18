@@ -9,9 +9,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -19,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -71,7 +74,12 @@ import com.folio.core.network.HotSearchItem
 import com.folio.core.network.TimelineGroup
 import com.folio.core.network.WeiboMediaItem
 import com.folio.core.network.WeiboStatus
+import com.folio.core.ui.FolioDesign
+import com.folio.core.ui.FolioSheetHandle
+import com.folio.core.ui.FolioSheetHeader
 import com.folio.core.ui.WeiboStatusCard
+import com.folio.core.ui.folioRaisedSurface
+import com.folio.core.ui.rememberFolioHaptics
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -79,20 +87,38 @@ fun GroupPickerSheet(
     groups: List<TimelineGroup>,
     currentGroup: TimelineGroup,
     onSelectGroup: (TimelineGroup) -> Unit,
+    onEditGroups: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val tokens = FolioDesign.tokens
+    val haptics = rememberFolioHaptics()
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = tokens.canvas,
+        scrimColor = tokens.scrim,
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        dragHandle = { FolioSheetHandle() },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = tokens.gutter)
+                .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = "切换关注分组",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
+            FolioSheetHeader(
+                title = "切换关注分组",
+                trailing = {
+                    TextButton(
+                        onClick = {
+                            haptics.tick()
+                            onEditGroups()
+                        },
+                    ) {
+                        Text("编辑分组", color = tokens.searchBlue)
+                    }
+                },
             )
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
@@ -100,45 +126,47 @@ fun GroupPickerSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(260.dp),
+                    .heightIn(max = 320.dp),
             ) {
                 items(groups, key = { it.gid }) { group ->
                     val selected = group.gid == currentGroup.gid
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onSelectGroup(group) },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = group.title,
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
+                            .folioRaisedSurface(
+                                shape = RoundedCornerShape(14.dp),
+                                backgroundColor = if (selected) tokens.accent.copy(alpha = 0.12f) else tokens.surface,
+                                borderColor = if (selected) tokens.accent.copy(alpha = 0.45f) else tokens.hairline,
                             )
-                            if (selected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
+                            .clickable {
+                                haptics.tick()
+                                onSelectGroup(group)
                             }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = group.title,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (selected) tokens.accent else tokens.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = tokens.accent,
+                                modifier = Modifier.size(16.dp),
+                            )
                         }
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(8.dp))
         }
     }
 }

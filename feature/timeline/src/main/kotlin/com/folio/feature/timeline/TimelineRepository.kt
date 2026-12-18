@@ -10,6 +10,7 @@ import com.folio.core.network.TimelineGroup
 import com.folio.core.network.TimelineGroupType
 import com.folio.core.network.TimelinePageResult
 import com.folio.core.network.UnreadCountSummary
+import com.folio.core.network.UserRelationPage
 import com.folio.core.network.WeiboNetworkClient
 import com.folio.core.network.WeiboStatus
 import kotlinx.coroutines.Dispatchers
@@ -28,11 +29,8 @@ class TimelineRepository(
         if (rows.isEmpty()) {
             listOf(TimelineGroup.DEFAULT_ALL, TimelineGroup.DEFAULT_UNREAD)
         } else {
-            rows.map { row ->
-                val type = runCatching { TimelineGroupType.valueOf(row.groupType) }
-                    .getOrDefault(TimelineGroupType.CUSTOM)
-                TimelineGroup(gid = row.gid, title = row.title, type = type)
-            }
+            rows.map { it.toDomain() }
+                .filterNot { it.title.contains("订阅") }
         }
     }
 
@@ -47,25 +45,161 @@ class TimelineRepository(
 
     suspend fun refreshGroups(accountUid: String): NetworkResult<List<TimelineGroup>> =
         withContext(Dispatchers.IO) {
-            val res = networkClient.fetchGroups()
-            if (res is NetworkResult.Success) {
-                val existing = timelineGroupDao.getForAccount(accountUid).associateBy { it.gid }
-                val entities = res.data.mapIndexed { idx, group ->
-                    val old = existing[group.gid]
-                    TimelineGroupEntity(
+            when (val res = networkClient.fetchGroups()) {
+                is NetworkResult.Success -> {
+                    val existing = timelineGroupDao.getForAccount(accountUid)
+                    val mergedEntities = TimelineGroupOrderLogic.mergeRemoteWithLocal(
+                        remote = res.data,
+                        local = existing,
                         accountUid = accountUid,
-                        gid = group.gid,
-                        title = group.title,
-                        groupType = group.type.name,
-                        sortOrder = idx,
-                        cachedStatusesJson = old?.cachedStatusesJson.orEmpty(),
-                        cachedAt = old?.cachedAt ?: 0L,
                     )
+                    timelineGroupDao.syncForAccount(accountUid, mergedEntities)
+                    NetworkResult.Success(mergedEntities.map { it.toDomain() }, res.rawJson)
                 }
-                timelineGroupDao.upsertAll(entities)
+                is NetworkResult.Failure -> res
             }
-            res
         }
+
+    suspend fun saveGroupOrderAndVisibility(
+        accountUid: String,
+        groups: List<TimelineGroup>,
+    ) = withContext(Dispatchers.IO) {
+        val existingByGid = timelineGroupDao.getForAccount(accountUid).associateBy { it.gid }
+        val updated = groups.mapIndexed { idx, group ->
+            val old = existingByGid[group.gid]
+            val safeHidden = if (group.type == TimelineGroupType.ALL_FRIENDS) false else group.isHidden
+            TimelineGroupEntity(
+                accountUid = accountUid,
+                gid = group.gid,
+                title = group.title,
+                groupType = group.type.name,
+                sortOrder = idx,
+                isHidden = safeHidden,
+                isSystem = group.isSystem || group.type != TimelineGroupType.CUSTOM,
+                cachedStatusesJson = old?.cachedStatusesJson.orEmpty(),
+                cachedAt = old?.cachedAt ?: 0L,
+            )
+        }
+        timelineGroupDao.upsertAll(updated)
+    }
+
+    suspend fun createFollowGroup(
+        accountUid: String,
+        name: String,
+    ): NetworkResult<List<TimelineGroup>> = withContext(Dispatchers.IO) {
+        when (val createRes = networkClient.createFollowGroup(name)) {
+            is NetworkResult.Success -> {
+                val refreshed = refreshGroups(accountUid)
+                if (refreshed is NetworkResult.Success) {
+                    val created = createRes.data
+                    if (created != null && refreshed.data.none { it.gid == created.gid }) {
+                        val existing = timelineGroupDao.getForAccount(accountUid)
+                        val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
+                        timelineGroupDao.upsertAll(
+                            listOf(
+                                TimelineGroupEntity(
+                                    accountUid = accountUid,
+                                    gid = created.gid,
+                                    title = created.title,
+                                    groupType = created.type.name,
+                                    sortOrder = nextOrder,
+                                    isHidden = false,
+                                    isSystem = false,
+                                ),
+                            ),
+                        )
+                    }
+                    NetworkResult.Success(loadCachedGroups(accountUid))
+                } else {
+                    val created = createRes.data
+                    if (created != null) {
+                        val existing = timelineGroupDao.getForAccount(accountUid)
+                        val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
+                        timelineGroupDao.upsertAll(
+                            listOf(
+                                TimelineGroupEntity(
+                                    accountUid = accountUid,
+                                    gid = created.gid,
+                                    title = created.title,
+                                    groupType = created.type.name,
+                                    sortOrder = nextOrder,
+                                    isHidden = false,
+                                    isSystem = false,
+                                ),
+                            ),
+                        )
+                    }
+                    NetworkResult.Success(loadCachedGroups(accountUid))
+                }
+            }
+            is NetworkResult.Failure -> createRes
+        }
+    }
+
+    suspend fun renameFollowGroup(
+        accountUid: String,
+        gid: String,
+        newName: String,
+    ): NetworkResult<List<TimelineGroup>> = withContext(Dispatchers.IO) {
+        when (val res = networkClient.renameFollowGroup(gid, newName)) {
+            is NetworkResult.Success -> {
+                timelineGroupDao.updateTitle(accountUid, gid, newName.trim())
+                NetworkResult.Success(loadCachedGroups(accountUid))
+            }
+            is NetworkResult.Failure -> res
+        }
+    }
+
+    suspend fun deleteFollowGroup(
+        accountUid: String,
+        gid: String,
+    ): NetworkResult<List<TimelineGroup>> = withContext(Dispatchers.IO) {
+        when (val res = networkClient.deleteFollowGroup(gid)) {
+            is NetworkResult.Success -> {
+                timelineGroupDao.deleteGroup(accountUid, gid)
+                NetworkResult.Success(loadCachedGroups(accountUid))
+            }
+            is NetworkResult.Failure -> res
+        }
+    }
+
+    suspend fun fetchGroupMembers(
+        gid: String,
+        accountUid: String,
+        page: Int = 1,
+    ): NetworkResult<UserRelationPage> = networkClient.fetchGroupMembers(
+        gid = gid,
+        accountUid = accountUid,
+        page = page,
+    )
+
+    suspend fun fetchMyFollowingPage(
+        accountUid: String,
+        page: Int = 1,
+    ): NetworkResult<UserRelationPage> = networkClient.fetchUserRelations(
+        uid = accountUid,
+        followers = false,
+        page = page,
+    )
+
+    suspend fun addMembersToGroup(gid: String, uids: List<String>): NetworkResult<Unit> =
+        networkClient.addMembersToGroup(gid = gid, uids = uids)
+
+    suspend fun removeMemberFromGroup(gid: String, uid: String): NetworkResult<Unit> =
+        networkClient.removeMemberFromGroup(gid = gid, uid = uid)
+
+    private fun TimelineGroupEntity.toDomain(): TimelineGroup {
+        val type = runCatching { TimelineGroupType.valueOf(groupType) }
+            .getOrDefault(TimelineGroupType.CUSTOM)
+        return TimelineGroup(
+            gid = gid,
+            title = title,
+            type = type,
+            isHidden = if (type == TimelineGroupType.ALL_FRIENDS) false else isHidden,
+            isSystem = isSystem || type != TimelineGroupType.CUSTOM,
+            sortOrder = sortOrder,
+        )
+    }
 
     suspend fun fetchTimelinePage(
         accountUid: String?,

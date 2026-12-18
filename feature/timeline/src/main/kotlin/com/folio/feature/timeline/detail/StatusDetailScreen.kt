@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -954,15 +955,22 @@ fun StatusDetailScreen(
             onDismiss = controller::closeSubComments,
         )
     }
+    var pendingDeleteComment by remember { mutableStateOf<WeiboComment?>(null) }
     activeCommentMenuTarget?.let { target ->
+        val canDelete = !currentAccountUid.isNullOrBlank() &&
+            (currentAccountUid == state.status.user.uid || currentAccountUid == target.user.uid)
         CommentActionSheet(
             comment = target,
+            canDelete = canDelete,
             onCopyComment = {
                 onCopyText(target.textPlain)
             },
             onRepostComment = {
                 controller.closeSubComments()
                 controller.openRepostSheet("//@${target.user.screenName}:${target.textPlain}")
+            },
+            onDeleteComment = {
+                pendingDeleteComment = target
             },
             onReportComment = {
                 controller.closeSubComments()
@@ -976,6 +984,28 @@ fun StatusDetailScreen(
                 }
             },
             onDismiss = { activeCommentMenuTarget = null },
+        )
+    }
+    pendingDeleteComment?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteComment = null },
+            title = { Text("删除评论") },
+            text = { Text("确定要删除这条评论吗？删除后将无法恢复。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteComment = null
+                        controller.deleteComment(target)
+                    },
+                ) {
+                    Text("删除", color = tokens.semanticRed, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteComment = null }) {
+                    Text("取消")
+                }
+            },
         )
     }
     subSheetGallery?.let { (items, idx) ->

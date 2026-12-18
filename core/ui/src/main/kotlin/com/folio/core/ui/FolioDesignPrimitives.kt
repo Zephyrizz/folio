@@ -123,13 +123,23 @@ fun Modifier.folioRaisedSurface(
  * 1:1 HTML `.bottom-dock` floating outer shadow modifier (near anchor + ambient lift).
  */
 @Composable
-fun Modifier.folioFrostedDockShadow(): Modifier {
+fun Modifier.folioFrostedDockShadow(): Modifier = folioDualGlassShadow(cornerRadius = null)
+
+/**
+ * Floating frosted surface shadow matching [folioFrostedDockShadow] for rounded rectangle popovers.
+ */
+@Composable
+fun Modifier.folioFrostedSurfaceShadow(cornerRadius: Dp = 16.dp): Modifier =
+    folioDualGlassShadow(cornerRadius = cornerRadius)
+
+@Composable
+private fun Modifier.folioDualGlassShadow(cornerRadius: Dp?): Modifier {
     val isDark = FolioDesign.tokens.isDark
     val ambientShadow = if (isDark) Color(0xB8000000) else Color(0x26111111)
     val nearShadow = if (isDark) Color(0x88000000) else Color(0x16111111)
 
     return this.drawBehind {
-        val radius = size.height / 2f
+        val radius = cornerRadius?.toPx() ?: (size.height / 2f)
         drawIntoCanvas { canvas ->
             val ambientPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = android.graphics.Color.TRANSPARENT
@@ -183,32 +193,90 @@ fun FolioFrostedDockBackdrop(
 ) {
     val isDark = FolioDesign.tokens.isDark
     val supportsBackdropBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdropLayer != null
-    val glassFillTop = when {
-        isDark && supportsBackdropBlur -> Color(0xD418181F)
-        isDark -> Color(0xF015151B)
-        supportsBackdropBlur -> Color(0xD4F3F3F7)
-        else -> Color(0xF2F2F2F6)
-    }
-    val glassFillBottom = when {
-        isDark && supportsBackdropBlur -> Color(0xCA121217)
-        isDark -> Color(0xEB101015)
-        supportsBackdropBlur -> Color(0xCAECECF1)
-        else -> Color(0xECEBEBF0)
-    }
+    FolioFrostedBackdropImpl(
+        backdropLayer = backdropLayer,
+        backdropOffset = backdropOffset,
+        clipShape = CircleShape,
+        cornerRadius = null,
+        blurRadius = 22.dp,
+        glassFillTop = when {
+            isDark && supportsBackdropBlur -> Color(0xD418181F)
+            isDark -> Color(0xF015151B)
+            supportsBackdropBlur -> Color(0xD4F3F3F7)
+            else -> Color(0xF2F2F2F6)
+        },
+        glassFillBottom = when {
+            isDark && supportsBackdropBlur -> Color(0xCA121217)
+            isDark -> Color(0xEB101015)
+            supportsBackdropBlur -> Color(0xCAECECF1)
+            else -> Color(0xECEBEBF0)
+        },
+        modifier = modifier,
+    )
+}
+
+/**
+ * Real-time frosted acrylic backdrop layer for anchored popovers and floating menus.
+ */
+@Composable
+fun FolioFrostedSurfaceBackdrop(
+    backdropLayer: GraphicsLayer?,
+    backdropOffset: Offset,
+    cornerRadius: Dp = 16.dp,
+    blurRadius: Dp = 24.dp,
+    modifier: Modifier = Modifier,
+) {
+    val isDark = FolioDesign.tokens.isDark
+    val supportsBackdropBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdropLayer != null
+    FolioFrostedBackdropImpl(
+        backdropLayer = backdropLayer,
+        backdropOffset = backdropOffset,
+        clipShape = RoundedCornerShape(cornerRadius),
+        cornerRadius = cornerRadius,
+        blurRadius = blurRadius,
+        glassFillTop = when {
+            isDark && supportsBackdropBlur -> Color(0xCC18181F)
+            isDark -> Color(0xF015151B)
+            supportsBackdropBlur -> Color(0xCCF7F7FA)
+            else -> Color(0xF2F5F5F8)
+        },
+        glassFillBottom = when {
+            isDark && supportsBackdropBlur -> Color(0xC2121217)
+            isDark -> Color(0xEB101015)
+            supportsBackdropBlur -> Color(0xC2EFEFF4)
+            else -> Color(0xECECECF1)
+        },
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun FolioFrostedBackdropImpl(
+    backdropLayer: GraphicsLayer?,
+    backdropOffset: Offset,
+    clipShape: Shape,
+    cornerRadius: Dp?,
+    blurRadius: Dp,
+    glassFillTop: Color,
+    glassFillBottom: Color,
+    modifier: Modifier = Modifier,
+) {
+    val isDark = FolioDesign.tokens.isDark
+    val supportsBackdropBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdropLayer != null
     val innerRimTop = if (isDark) Color(0x28FFFFFF) else Color(0xEEFFFFFF)
     val innerRimBottom = if (isDark) Color(0x55000000) else Color(0x12111111)
     val outerBorder = if (isDark) Color(0x2CF5F5F7) else Color(0x20111111)
 
-    Box(modifier = modifier.clip(CircleShape)) {
-        if (supportsBackdropBlur && backdropLayer != null) {
-            val blurPx = with(LocalDensity.current) { 22.dp.toPx() }
+    Box(modifier = modifier.clip(clipShape)) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdropLayer != null) {
+            val blurPx = with(LocalDensity.current) { blurRadius.toPx() }
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .graphicsLayer {
                         renderEffect = BlurEffect(blurPx, blurPx, TileMode.Clamp)
                         clip = true
-                        shape = CircleShape
+                        shape = clipShape
                     }
                     .drawBehind {
                         translate(left = -backdropOffset.x, top = -backdropOffset.y) {
@@ -230,7 +298,8 @@ fun FolioFrostedDockBackdrop(
                     drawContent()
                     val strokePx = 1.dp.toPx()
                     val inset = strokePx / 2f
-                    val corner = CornerRadius(size.height / 2f, size.height / 2f)
+                    val radiusPx = cornerRadius?.toPx() ?: (size.height / 2f)
+                    val corner = CornerRadius(radiusPx, radiusPx)
                     drawRoundRect(
                         brush = Brush.verticalGradient(
                             colors = listOf(innerRimTop, Color.Transparent, innerRimBottom),

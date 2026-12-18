@@ -131,6 +131,7 @@ fun UserProfileScreen(
     onOpenArticle: (WeiboStatus) -> Unit,
     onOpenRepostComposer: (WeiboStatus, String) -> Unit,
     onOpenUserProfile: (uid: String?, screenName: String?, seedUser: WeiboUser?) -> Unit,
+    onOpenDirectMessage: ((WeiboUser) -> Unit)? = null,
     onOpenSearch: (String) -> Unit,
     onOpenLink: (String) -> Unit,
 ) {
@@ -250,6 +251,7 @@ fun UserProfileScreen(
                         isSelf = state.isSelf,
                         onRetry = viewModel::loadProfileAndFeed,
                         onToggleFollow = viewModel::toggleFollow,
+                        onOpenDirectMessage = onOpenDirectMessage,
                         onOpenFollowing = { viewModel.openRelationSheet(followers = false) },
                         onOpenFollowers = { viewModel.openRelationSheet(followers = true) },
                         onPreviewCover = { url ->
@@ -472,58 +474,92 @@ fun UserProfileScreen(
                                 )
                             }
                         } else {
-                            val rows = state.albumItems.chunked(3)
-                            items(rows.size, key = { idx -> "album_row_$idx" }) { rowIndex ->
-                                val rowItems = rows[rowIndex]
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    for (col in 0 until 3) {
-                                        val media = rowItems.getOrNull(col)
-                                        if (media != null) {
-                                            val flatIndex = rowIndex * 3 + col
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .aspectRatio(1f)
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                                                    .clickable {
-                                                        onOpenMedia(
-                                                            state.albumItems,
-                                                            flatIndex,
-                                                            profile?.user?.screenName ?: "相册",
-                                                        )
-                                                    },
-                                            ) {
-                                                AsyncImage(
-                                                    model = media.thumbnailUrl.ifBlank { media.largeUrl },
-                                                    contentDescription = "相册图片",
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize(),
-                                                )
-                                                if (media.type == WeiboMediaType.GIF || media.type == WeiboMediaType.LIVE_PHOTO) {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(4.dp),
-                                                        color = Color.Black.copy(alpha = 0.58f),
-                                                        modifier = Modifier
-                                                            .align(Alignment.BottomEnd)
-                                                            .padding(4.dp),
-                                                    ) {
-                                                        Text(
-                                                            text = if (media.type == WeiboMediaType.GIF) "GIF" else "实况",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = Color.White,
-                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                                        )
+                            val monthSections = groupAlbumByMonth(state.albumItems)
+                            monthSections.forEachIndexed { sectionIndex, section ->
+                                val monthTitle = section.monthLabel?.takeIf { it.isNotBlank() }
+                                if (monthTitle != null) {
+                                    item(key = "album_month_${sectionIndex}_$monthTitle") {
+                                        val tokens = FolioDesign.tokens
+                                        Text(
+                                            text = monthTitle,
+                                            style = MaterialTheme.typography.titleSmall.copy(
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFeatureSettings = "tnum",
+                                            ),
+                                            color = tokens.inkPrimary,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(
+                                                    start = 12.dp,
+                                                    end = 12.dp,
+                                                    top = if (sectionIndex == 0) 14.dp else 20.dp,
+                                                    bottom = 8.dp,
+                                                ),
+                                        )
+                                    }
+                                } else if (sectionIndex == 0) {
+                                    item(key = "album_top_spacer") {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                    }
+                                }
+
+                                val rows = section.items.chunked(3)
+                                items(rows.size, key = { rowIdx -> "album_row_${sectionIndex}_$rowIdx" }) { rowIndex ->
+                                    val tokens = FolioDesign.tokens
+                                    val rowItems = rows[rowIndex]
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        for (col in 0 until 3) {
+                                            val indexedMedia = rowItems.getOrNull(col)
+                                            if (indexedMedia != null) {
+                                                val media = indexedMedia.value
+                                                val tileShape = RoundedCornerShape(6.dp)
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .aspectRatio(1f)
+                                                        .clip(tileShape)
+                                                        .background(tokens.surface)
+                                                        .border(0.5.dp, tokens.hairline, tileShape)
+                                                        .clickable {
+                                                            onOpenMedia(
+                                                                state.albumItems,
+                                                                indexedMedia.index,
+                                                                profile?.user?.screenName ?: "相册",
+                                                            )
+                                                        },
+                                                ) {
+                                                    AsyncImage(
+                                                        model = media.thumbnailUrl.ifBlank { media.largeUrl },
+                                                        contentDescription = "相册图片",
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                    )
+                                                    if (media.type == WeiboMediaType.GIF || media.type == WeiboMediaType.LIVE_PHOTO) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(4.dp),
+                                                            color = Color.Black.copy(alpha = 0.58f),
+                                                            modifier = Modifier
+                                                                .align(Alignment.BottomEnd)
+                                                                .padding(4.dp),
+                                                        ) {
+                                                            Text(
+                                                                text = if (media.type == WeiboMediaType.GIF) "GIF" else "实况",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = Color.White,
+                                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                            )
+                                                        }
                                                     }
                                                 }
+                                            } else {
+                                                Spacer(modifier = Modifier.weight(1f))
                                             }
-                                        } else {
-                                            Spacer(modifier = Modifier.weight(1f))
                                         }
                                     }
                                 }
@@ -914,6 +950,7 @@ private fun ProfileHeaderSection(
     isSelf: Boolean,
     onRetry: () -> Unit,
     onToggleFollow: () -> Unit,
+    onOpenDirectMessage: ((WeiboUser) -> Unit)? = null,
     onOpenFollowing: () -> Unit,
     onOpenFollowers: () -> Unit,
     onPreviewCover: (String) -> Unit,
@@ -964,10 +1001,18 @@ private fun ProfileHeaderSection(
                     .fillMaxWidth()
                     .height(48.dp)
                     .padding(horizontal = tokens.gutter),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (profile != null && !isSelf) {
+                    if (onOpenDirectMessage != null) {
+                        FolioTactilePillButton(
+                            text = "私信",
+                            onClick = { onOpenDirectMessage(profile.user) },
+                            accent = false,
+                            height = 34.dp,
+                        )
+                    }
                     FolioTactilePillButton(
                         text = if (profile.following) {
                             if (profile.followMe) "互相关注" else "已关注"
@@ -1198,48 +1243,64 @@ private fun ProfileTabStrip(
     statusesCount: Int,
     onSelectTab: (ProfileFeedTab) -> Unit,
 ) {
-    Surface(color = MaterialTheme.colorScheme.surface) {
+    val tokens = FolioDesign.tokens
+    Surface(color = tokens.canvas) {
         TabRow(
             selectedTabIndex = selectedTab.ordinal,
-            containerColor = MaterialTheme.colorScheme.surface,
+            containerColor = tokens.canvas,
             indicator = { tabPositions ->
                 if (selectedTab.ordinal in tabPositions.indices) {
                     TabRowDefaults.SecondaryIndicator(
                         modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTab.ordinal]),
-                        height = 2.5.dp,
-                        color = MaterialTheme.colorScheme.primary,
+                        height = 2.dp,
+                        color = tokens.inkPrimary,
                     )
                 }
             },
             divider = {
                 HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant,
+                    thickness = 0.75.dp,
+                    color = tokens.hairline,
                 )
             },
         ) {
             ProfileFeedTab.entries.forEach { tab ->
                 val isSelected = selectedTab == tab
+                val countLabel = if (statusesCount >= 10_000) {
+                    "%.1f万".format(statusesCount / 10000.0)
+                } else {
+                    statusesCount.toString()
+                }
                 val title = if (tab == ProfileFeedTab.STATUSES && statusesCount > 0) {
-                    "微博($statusesCount)"
+                    "微博($countLabel)"
                 } else {
                     tab.label
                 }
                 Tab(
                     selected = isSelected,
                     onClick = { onSelectTab(tab) },
-                    text = {
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .height(44.dp)
+                            .padding(horizontal = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Text(
                             text = title,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 12.5.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (isSelected) tokens.inkPrimary else tokens.inkSecondary,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 12.5.sp,
+                                fontFeatureSettings = "tnum",
+                            ),
                         )
-                    },
-                )
+                    }
+                }
             }
         }
     }
@@ -1621,6 +1682,33 @@ private fun FollowListSheet(
             Spacer(Modifier.height(8.dp))
         }
     }
+}
+
+private data class AlbumMonthSection(
+    val monthLabel: String?,
+    val items: List<IndexedValue<WeiboMediaItem>>,
+)
+
+private fun groupAlbumByMonth(items: List<WeiboMediaItem>): List<AlbumMonthSection> {
+    if (items.isEmpty()) return emptyList()
+    val sections = mutableListOf<AlbumMonthSection>()
+    var currentLabel = items.first().timelineMonthLabel
+    var bucket = mutableListOf<IndexedValue<WeiboMediaItem>>()
+    items.forEachIndexed { index, item ->
+        val label = item.timelineMonthLabel ?: currentLabel
+        if (label != currentLabel && bucket.isNotEmpty()) {
+            sections += AlbumMonthSection(currentLabel, bucket)
+            bucket = mutableListOf()
+            currentLabel = label
+        } else if (currentLabel == null && label != null && bucket.isEmpty()) {
+            currentLabel = label
+        }
+        bucket += IndexedValue(index, item)
+    }
+    if (bucket.isNotEmpty()) {
+        sections += AlbumMonthSection(currentLabel, bucket)
+    }
+    return sections
 }
 
 private fun copyToClipboard(context: Context, label: String, text: String) {

@@ -253,18 +253,36 @@ fun WeiboStatusCard(
 
             // Primary body text (user-configurable px size, tightened line height)
             if (status.textPlain.isNotBlank()) {
+                var bodyOverflowed by remember(status.mid, status.textPlain) { mutableStateOf(false) }
+                val cardText = if (status.isLongText) {
+                    trimForLongTextSuffix(status.textPlain)
+                } else {
+                    status.textPlain
+                }
                 WeiboRichText(
-                    text = status.textPlain,
+                    text = cardText,
                     links = status.links,
                     style = bodyTextStyle,
                     color = tokens.inkPrimary,
+                    trailingSuffix = if (status.isLongText) "...全文" else null,
+                    maxLines = 7,
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { bodyOverflowed = it.hasVisualOverflow },
                     onLinkClick = onLinkClick,
                     onImageLinkClick = { media -> onMediaClick(listOf(media), 0) },
                     onImageLinksClick = { list -> onMediaClick(list, 0) },
                     onMentionClick = onMentionClick,
                     onTopicClick = onTopicClick,
-                    modifier = Modifier.padding(bottom = 10.dp),
+                    modifier = Modifier.padding(bottom = if (bodyOverflowed) 4.dp else 10.dp),
                 )
+                if (bodyOverflowed) {
+                    Text(
+                        text = "...全文",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = tokens.searchBlue,
+                        modifier = Modifier.padding(bottom = 10.dp),
+                    )
+                }
             }
 
             // Long article card preview (clean flat well)
@@ -555,11 +573,17 @@ private fun RetweetSection(
             }
         }
         if (retweet.textPlain.isNotBlank()) {
+            val rtText = if (retweet.isLongText) {
+                trimForLongTextSuffix(retweet.textPlain)
+            } else {
+                retweet.textPlain
+            }
             WeiboRichText(
-                text = retweet.textPlain,
+                text = rtText,
                 links = retweet.links,
                 style = bodyTextStyle,
                 color = tokens.inkSecondary,
+                trailingSuffix = if (retweet.isLongText) "...全文" else null,
                 maxLines = 6,
                 overflow = TextOverflow.Ellipsis,
                 onLinkClick = onLinkClick,
@@ -913,6 +937,16 @@ private fun ActionCounter(
             maxLines = 1,
         )
     }
+}
+
+private fun trimForLongTextSuffix(raw: String): String {
+    var trimmed = raw.trimEnd()
+    if (trimmed.endsWith("展开")) {
+        trimmed = trimmed.removeSuffix("展开").trimEnd()
+    } else if (trimmed.endsWith("全文")) {
+        trimmed = trimmed.removeSuffix("全文").trimEnd()
+    }
+    return trimmed.trimEnd('.', '…', ' ', '\t', '\u2026').trimEnd()
 }
 
 private fun formatPlainRegion(region: String?): String? {

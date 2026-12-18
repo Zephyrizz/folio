@@ -305,7 +305,20 @@ class UserProfileViewModel(
             when (val res = networkClient.fetchUserAlbum(uid = uid, sinceId = sinceId)) {
                 is NetworkResult.Success -> {
                     _uiState.update { cur ->
-                        val merged = if (reset) res.data.items else (cur.albumItems + res.data.items).distinctBy { it.id }
+                        val statusTextByMid = cur.statuses.associate { it.mid to it.textPlain }
+                        var runningMonth = if (reset) null else cur.albumItems.lastOrNull()?.timelineMonthLabel
+                        val enriched = res.data.items.map { item ->
+                            if (!item.timelineMonthLabel.isNullOrBlank()) {
+                                runningMonth = item.timelineMonthLabel
+                            }
+                            val resolvedText = item.sourceText
+                                ?: item.sourceMid?.let { statusTextByMid[it] }?.takeIf { it.isNotBlank() }
+                            item.copy(
+                                timelineMonthLabel = item.timelineMonthLabel ?: runningMonth,
+                                sourceText = resolvedText,
+                            )
+                        }
+                        val merged = if (reset) enriched else (cur.albumItems + enriched).distinctBy { it.id }
                         cur.copy(
                             albumItems = merged,
                             albumState = if (merged.isEmpty()) PageLoadState.EMPTY else PageLoadState.CONTENT,
@@ -544,18 +557,38 @@ class UserProfileViewModel(
 
     fun openGroupAssignDialog() {
         val accountUid = currentAccountUid ?: return
+        val profile = _uiState.value.profile ?: return
         viewModelScope.launch {
             val rows = timelineGroupDao.getForAccount(accountUid)
-            val customGroups = rows.mapNotNull { row ->
+            var customGroups = rows.mapNotNull { row ->
                 val type = runCatching { TimelineGroupType.valueOf(row.groupType) }.getOrNull()
-                if (type == TimelineGroupType.CUSTOM) {
-                    TimelineGroup(gid = row.gid, title = row.title, type = type)
+                if (type == TimelineGroupType.CUSTOM && !row.isSystem && !row.title.contains("订阅")) {
+                    TimelineGroup(
+                        gid = row.gid,
+                        title = row.title,
+                        type = type,
+                        isHidden = row.isHidden,
+                        isSystem = row.isSystem,
+                        sortOrder = row.sortOrder,
+                    )
                 } else {
                     null
                 }
             }
-            _uiState.update {
-                it.copy(
+            if (customGroups.isEmpty()) {
+                customGroups = (networkClient.fetchProfileCustomGroups() as? NetworkResult.Success)
+                    ?.data
+                    .orEmpty()
+            }
+            val liveGroupIds = (networkClient.fetchUserGroupIds(profile.user.uid) as? NetworkResult.Success)?.data
+            _uiState.update { state ->
+                val latestProfile = state.profile
+                state.copy(
+                    profile = if (latestProfile != null && liveGroupIds != null) {
+                        latestProfile.copy(memberGroupIds = liveGroupIds)
+                    } else {
+                        latestProfile
+                    },
                     availableGroups = customGroups,
                     showGroupAssignDialog = true,
                 )
@@ -568,7 +601,13 @@ class UserProfileViewModel(
     fun saveUserGroups(selectedGids: List<String>) {
         val profile = _uiState.value.profile ?: return
         viewModelScope.launch {
-            when (val res = networkClient.updateUserGroupMembership(profile.user.uid, selectedGids)) {
+            when (
+                val res = networkClient.updateUserGroupMembership(
+                    uid = profile.user.uid,
+                    groupIds = selectedGids,
+                    originGroupIds = profile.memberGroupIds,
+                )
+            ) {
                 is NetworkResult.Success -> {
                     _uiState.update {
                         it.copy(

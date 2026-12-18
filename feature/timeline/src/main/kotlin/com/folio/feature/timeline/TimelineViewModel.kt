@@ -33,10 +33,18 @@ import com.folio.core.network.WeiboMediaItem
 import com.folio.core.network.WeiboMediaType
 import com.folio.core.network.WeiboNetworkClient
 import com.folio.core.network.WeiboStatus
+import com.folio.core.network.WeiboTimeFormatter
+import com.folio.core.network.WeiboUser
+import com.folio.core.network.WeiboUserProfile
 import com.folio.core.ui.PageLoadState
 import com.folio.feature.auth.AccountRepository
 import com.folio.feature.auth.AuthSaveResult
 import com.folio.feature.auth.WebLoginMode
+import com.folio.feature.timeline.chat.DirectMessageListUiState
+import com.folio.feature.timeline.chat.DirectMessageTabUiState
+import com.folio.feature.timeline.chat.NotificationSubTab
+import com.folio.feature.timeline.chat.StartChatSheetUiState
+import com.folio.feature.timeline.chat.StrangerInboxUiState
 import com.folio.feature.timeline.detail.StatusDetailController
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +54,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -119,6 +128,30 @@ data class HomeUiState(
     val showHistorySheet: Boolean = false,
     val browseHistory: List<StatusHistoryEntity> = emptyList(),
     val userHistory: List<UserHistoryEntity> = emptyList(),
+) {
+    val visibleGroups: List<TimelineGroup>
+        get() = groups.filterNot { it.isHidden }.ifEmpty { listOf(TimelineGroup.DEFAULT_ALL) }
+}
+
+data class GroupEditorUiState(
+    val isRefreshingGroups: Boolean = false,
+    val isMutatingGroup: Boolean = false,
+    val mutationError: String? = null,
+    val activeDetailGid: String? = null,
+    val membersLoading: Boolean = false,
+    val membersLoadingMore: Boolean = false,
+    val membersHasMore: Boolean = false,
+    val membersNextPage: Int = 1,
+    val membersError: String? = null,
+    val members: List<WeiboUserProfile> = emptyList(),
+    val removingMemberUids: Set<String> = emptySet(),
+    val followingLoading: Boolean = false,
+    val followingLoadingMore: Boolean = false,
+    val followingHasMore: Boolean = false,
+    val followingNextPage: Int = 1,
+    val followingError: String? = null,
+    val followings: List<WeiboUserProfile> = emptyList(),
+    val addingMembers: Boolean = false,
 )
 
 class TimelineViewModel(
@@ -144,6 +177,12 @@ class TimelineViewModel(
 
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
+
+    private val _groupEditorState = MutableStateFlow(GroupEditorUiState())
+    val groupEditorState: StateFlow<GroupEditorUiState> = _groupEditorState.asStateFlow()
+
+    private val _dmState = MutableStateFlow(DirectMessageTabUiState())
+    val dmState: StateFlow<DirectMessageTabUiState> = _dmState.asStateFlow()
 
     private val _effects = MutableSharedFlow<TimelineUiEffect>(extraBufferCapacity = 16)
     val effects: SharedFlow<TimelineUiEffect> = _effects.asSharedFlow()
@@ -193,8 +232,12 @@ class TimelineViewModel(
         viewModelScope.launch {
             preferencesRepository.preferences.collect { prefs ->
                 _uiState.update { state ->
-                    val resolvedGroup = state.groups.firstOrNull { it.gid == prefs.selectedGroupId }
-                        ?: state.currentGroup
+                    val preferredGid = prefs.selectedGroupForAccount(state.activeAccount?.uid)
+                    val resolvedGroup = if (state.groups.any { !it.isHidden && it.gid == state.currentGroup.gid }) {
+                        state.currentGroup
+                    } else {
+                        TimelineGroupOrderLogic.resolveActiveGroup(state.groups, preferredGid)
+                    }
                     state.copy(
                         preferences = prefs,
                         currentGroup = resolvedGroup,
@@ -287,6 +330,7 @@ class TimelineViewModel(
                     if (newUid != lastObservedAccountUid) {
                         lastObservedAccountUid = newUid
                         scrollMemory.clearAll()
+                        _dmState.value = DirectMessageTabUiState()
                         if (newUid != null) {
                             loadAccountFeedAndGroups(newUid, allowNetwork = true)
                         } else {
@@ -310,14 +354,16 @@ class TimelineViewModel(
     }
 
     private suspend fun loadAccountFeedAndGroups(uid: String, allowNetwork: Boolean) {
+        val prefs = preferencesRepository.preferences.first()
         val cachedGroups = timelineRepository.loadCachedGroups(uid)
-        val preferredGid = _uiState.value.preferences.selectedGroupId
-        val selectedGroup = cachedGroups.firstOrNull { it.gid == preferredGid } ?: cachedGroups.first()
+        val preferredGid = prefs.selectedGroupForAccount(uid)
+        val selectedGroup = TimelineGroupOrderLogic.resolveActiveGroup(cachedGroups, preferredGid)
         val cachedStatuses = timelineRepository.loadCachedStatuses(uid, selectedGroup.gid)
         if (cachedStatuses.isNotEmpty()) {
             rawWeiboStatuses.value = cachedStatuses
             _uiState.update {
                 it.copy(
+                    preferences = prefs,
                     groups = cachedGroups,
                     currentGroup = selectedGroup,
                     weiboFeed = it.weiboFeed.copy(
@@ -330,6 +376,7 @@ class TimelineViewModel(
         } else {
             _uiState.update {
                 it.copy(
+                    preferences = prefs,
                     groups = cachedGroups,
                     currentGroup = selectedGroup,
                     weiboFeed = TabFeedUiState(loadState = PageLoadState.LOADING),
@@ -342,10 +389,14 @@ class TimelineViewModel(
             refreshUnreadCounts()
             val groupRes = timelineRepository.refreshGroups(uid)
             if (groupRes is NetworkResult.Success && groupRes.data.isNotEmpty()) {
+                val previousGid = _uiState.value.currentGroup.gid
+                val nextGroup = TimelineGroupOrderLogic.resolveActiveGroup(groupRes.data, previousGid)
                 _uiState.update { state ->
-                    val nextGroup = groupRes.data.firstOrNull { it.gid == state.currentGroup.gid }
-                        ?: groupRes.data.first()
                     state.copy(groups = groupRes.data, currentGroup = nextGroup)
+                }
+                if (nextGroup.gid != previousGid) {
+                    preferencesRepository.setSelectedGroupId(nextGroup.gid, uid)
+                    refreshWeiboTab(showRefreshSpinner = false)
                 }
             }
         }
@@ -368,7 +419,13 @@ class TimelineViewModel(
             viewModelScope.launch { preferencesRepository.setLastSelectedTab(target.index) }
             when (target) {
                 HomeTab.WEIBO -> if (rawWeiboStatuses.value.isEmpty()) refreshWeiboTab()
-                HomeTab.MESSAGE -> refreshMessageTab(showRefreshSpinner = rawMessageNotices.value.isNotEmpty())
+                HomeTab.MESSAGE -> {
+                    if (_dmState.value.selectedSubTab == NotificationSubTab.DIRECT_MESSAGES) {
+                        refreshDirectMessages(showRefreshSpinner = _dmState.value.dmList.conversations.isNotEmpty())
+                    } else {
+                        refreshMessageTab(showRefreshSpinner = rawMessageNotices.value.isNotEmpty())
+                    }
+                }
                 HomeTab.HOT -> if (rawHotStatuses.value.isEmpty()) refreshHotTab()
             }
         }
@@ -408,7 +465,15 @@ class TimelineViewModel(
             }
             when (tab) {
                 HomeTab.WEIBO -> if (rawWeiboStatuses.value.isEmpty()) refreshWeiboTab()
-                HomeTab.MESSAGE -> if (rawMessageNotices.value.isEmpty()) refreshMessageTab()
+                HomeTab.MESSAGE -> {
+                    if (_dmState.value.selectedSubTab == NotificationSubTab.DIRECT_MESSAGES) {
+                        if (_dmState.value.dmList.conversations.isEmpty()) {
+                            refreshDirectMessages(showRefreshSpinner = false)
+                        }
+                    } else if (rawMessageNotices.value.isEmpty()) {
+                        refreshMessageTab()
+                    }
+                }
                 HomeTab.HOT -> if (rawHotStatuses.value.isEmpty()) refreshHotTab()
             }
         }
@@ -450,8 +515,8 @@ class TimelineViewModel(
             )
         }
         viewModelScope.launch {
-            preferencesRepository.setSelectedGroupId(group.gid)
             val uid = _uiState.value.activeAccount?.uid
+            preferencesRepository.setSelectedGroupId(group.gid, uid)
             if (uid != null) {
                 val cached = timelineRepository.loadCachedStatuses(uid, group.gid)
                 if (cached.isNotEmpty()) {
@@ -475,7 +540,13 @@ class TimelineViewModel(
     fun refreshTab(tab: HomeTab = _uiState.value.selectedTab) {
         when (tab) {
             HomeTab.WEIBO -> refreshWeiboTab(showRefreshSpinner = true)
-            HomeTab.MESSAGE -> refreshMessageTab(showRefreshSpinner = true)
+            HomeTab.MESSAGE -> {
+                if (_dmState.value.selectedSubTab == NotificationSubTab.DIRECT_MESSAGES) {
+                    refreshDirectMessages(showRefreshSpinner = true)
+                } else {
+                    refreshMessageTab(showRefreshSpinner = true)
+                }
+            }
             HomeTab.HOT -> refreshHotTab(showRefreshSpinner = true)
         }
     }
@@ -900,6 +971,63 @@ class TimelineViewModel(
         }
     }
 
+    private fun syncStatusFromDetail(updated: WeiboStatus) {
+        listOf(rawWeiboStatuses, rawMessageStatuses, rawHotStatuses).forEach { flow ->
+            flow.update { list ->
+                list.map { existing ->
+                    if (existing.mid != updated.mid) {
+                        existing
+                    } else {
+                        val selfEdited = updated.editCount > existing.editCount
+                        val keepFeedTruncation = !selfEdited &&
+                            existing.textPlain.isNotBlank() &&
+                            (existing.isLongText || updated.textPlain.length > existing.textPlain.length)
+                        val existingRt = existing.retweetedStatus
+                        val updatedRt = updated.retweetedStatus
+                        val mergedRt = if (
+                            !selfEdited &&
+                            existingRt != null &&
+                            updatedRt != null &&
+                            existingRt.textPlain.isNotBlank() &&
+                            (existingRt.isLongText || updatedRt.textPlain.length > existingRt.textPlain.length)
+                        ) {
+                            updatedRt.copy(
+                                textPlain = existingRt.textPlain,
+                                isLongText = existingRt.isLongText,
+                                links = existingRt.links.ifEmpty { updatedRt.links },
+                            )
+                        } else {
+                            updatedRt ?: existingRt
+                        }
+                        existing.copy(
+                            textPlain = if (keepFeedTruncation) existing.textPlain else updated.textPlain,
+                            isLongText = if (keepFeedTruncation) existing.isLongText else updated.isLongText,
+                            links = if (keepFeedTruncation) existing.links else updated.links,
+                            retweetedStatus = mergedRt,
+                            liked = updated.liked,
+                            favorited = updated.favorited,
+                            repostsCount = updated.repostsCount,
+                            commentsCount = updated.commentsCount,
+                            attitudesCount = updated.attitudesCount,
+                            isTop = updated.isTop,
+                            visibleType = updated.visibleType,
+                            editCount = updated.editCount,
+                            isEdited = updated.isEdited,
+                            mediaItems = existing.mediaItems.ifEmpty { updated.mediaItems },
+                        )
+                    }
+                }
+            }
+        }
+        _uiState.update { cur ->
+            cur.copy(
+                detailStack = cur.detailStack.map { item ->
+                    if (item.mid == updated.mid) updated else item
+                },
+            )
+        }
+    }
+
     fun copyStatusText(status: WeiboStatus) {
         viewModelScope.launch {
             _effects.emit(TimelineUiEffect.CopyText(status.textPlain))
@@ -1072,6 +1200,10 @@ class TimelineViewModel(
         viewModelScope.launch { preferencesRepository.setUnreadPollingEnabled(enabled) }
     }
 
+    fun setDmUnreadPollingEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setDmUnreadPollingEnabled(enabled) }
+    }
+
     fun setUnreadPollingIntervalMinutes(minutes: Int) {
         viewModelScope.launch { preferencesRepository.setUnreadPollingIntervalMinutes(minutes) }
     }
@@ -1196,7 +1328,7 @@ class TimelineViewModel(
             statusHistoryDao = statusHistoryDao,
             recordHistory = _uiState.value.preferences.recordBrowseHistory,
             onStatusMutated = { updated ->
-                mutateStatusEverywhere(updated.mid) { updated }
+                syncStatusFromDetail(updated)
             },
             onStatusDeleted = { deletedMid ->
                 listOf(rawWeiboStatuses, rawMessageStatuses, rawHotStatuses).forEach { flow ->
@@ -1371,6 +1503,674 @@ class TimelineViewModel(
 
     fun notifyMessage(msg: String) {
         viewModelScope.launch { _effects.emit(TimelineUiEffect.ShowMessage(msg)) }
+    }
+
+    fun refreshGroupsManually() {
+        val uid = _uiState.value.activeAccount?.uid ?: return
+        viewModelScope.launch {
+            _groupEditorState.update { it.copy(isRefreshingGroups = true) }
+            when (val res = timelineRepository.refreshGroups(uid)) {
+                is NetworkResult.Success -> {
+                    val previousGid = _uiState.value.currentGroup.gid
+                    val resolved = TimelineGroupOrderLogic.resolveActiveGroup(res.data, previousGid)
+                    _uiState.update { it.copy(groups = res.data, currentGroup = resolved) }
+                    if (resolved.gid != previousGid) {
+                        preferencesRepository.setSelectedGroupId(resolved.gid, uid)
+                        refreshWeiboTab(showRefreshSpinner = false)
+                    }
+                    _effects.emit(TimelineUiEffect.ShowMessage("已同步关注分组"))
+                }
+                is NetworkResult.Failure -> _effects.emit(TimelineUiEffect.ShowMessage(res.error.message))
+            }
+            _groupEditorState.update { it.copy(isRefreshingGroups = false) }
+        }
+    }
+
+    fun moveGroupOrder(gid: String, delta: Int) {
+        val uid = _uiState.value.activeAccount?.uid ?: return
+        val reordered = TimelineGroupOrderLogic.moveGroup(_uiState.value.groups, gid, delta)
+        if (reordered == _uiState.value.groups) return
+        _uiState.update { it.copy(groups = reordered) }
+        viewModelScope.launch {
+            timelineRepository.saveGroupOrderAndVisibility(uid, reordered)
+        }
+    }
+
+    fun commitGroupOrder(reordered: List<TimelineGroup>) {
+        val uid = _uiState.value.activeAccount?.uid ?: return
+        val normalized = reordered.mapIndexed { idx, group -> group.copy(sortOrder = idx) }
+        _uiState.update { it.copy(groups = normalized) }
+        viewModelScope.launch {
+            timelineRepository.saveGroupOrderAndVisibility(uid, normalized)
+        }
+    }
+
+    fun toggleGroupHidden(gid: String) {
+        val uid = _uiState.value.activeAccount?.uid ?: return
+        val updated = TimelineGroupOrderLogic.toggleHidden(_uiState.value.groups, gid)
+        if (updated == _uiState.value.groups) return
+        val previousGid = _uiState.value.currentGroup.gid
+        val resolved = TimelineGroupOrderLogic.resolveActiveGroup(updated, previousGid)
+        _uiState.update { it.copy(groups = updated, currentGroup = resolved) }
+        viewModelScope.launch {
+            timelineRepository.saveGroupOrderAndVisibility(uid, updated)
+            if (resolved.gid != previousGid) {
+                preferencesRepository.setSelectedGroupId(resolved.gid, uid)
+                refreshWeiboTab(showRefreshSpinner = false)
+            }
+        }
+    }
+
+    fun clearGroupMutationError() {
+        _groupEditorState.update { it.copy(mutationError = null) }
+    }
+
+    fun createFollowGroup(name: String, onComplete: (Boolean) -> Unit = {}) {
+        val uid = _uiState.value.activeAccount?.uid ?: run {
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch {
+            _groupEditorState.update { it.copy(isMutatingGroup = true, mutationError = null) }
+            when (val res = timelineRepository.createFollowGroup(uid, name)) {
+                is NetworkResult.Success -> {
+                    val resolved = TimelineGroupOrderLogic.resolveActiveGroup(
+                        res.data,
+                        _uiState.value.currentGroup.gid,
+                    )
+                    _uiState.update { it.copy(groups = res.data, currentGroup = resolved) }
+                    _groupEditorState.update { it.copy(isMutatingGroup = false, mutationError = null) }
+                    _effects.emit(TimelineUiEffect.ShowMessage("已创建分组「${name.trim()}」"))
+                    onComplete(true)
+                }
+                is NetworkResult.Failure -> {
+                    _groupEditorState.update {
+                        it.copy(isMutatingGroup = false, mutationError = res.error.message)
+                    }
+                    _effects.emit(TimelineUiEffect.ShowMessage(res.error.message))
+                    onComplete(false)
+                }
+            }
+        }
+    }
+
+    fun renameFollowGroup(gid: String, newName: String, onComplete: (Boolean) -> Unit = {}) {
+        val uid = _uiState.value.activeAccount?.uid ?: run {
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch {
+            _groupEditorState.update { it.copy(isMutatingGroup = true, mutationError = null) }
+            when (val res = timelineRepository.renameFollowGroup(uid, gid, newName)) {
+                is NetworkResult.Success -> {
+                    val current = _uiState.value.currentGroup
+                    val updatedCurrent = res.data.firstOrNull { it.gid == current.gid } ?: current
+                    _uiState.update { it.copy(groups = res.data, currentGroup = updatedCurrent) }
+                    _groupEditorState.update { it.copy(isMutatingGroup = false, mutationError = null) }
+                    _effects.emit(TimelineUiEffect.ShowMessage("分组已重命名为「${newName.trim()}」"))
+                    onComplete(true)
+                }
+                is NetworkResult.Failure -> {
+                    _groupEditorState.update {
+                        it.copy(isMutatingGroup = false, mutationError = res.error.message)
+                    }
+                    _effects.emit(TimelineUiEffect.ShowMessage(res.error.message))
+                    onComplete(false)
+                }
+            }
+        }
+    }
+
+    fun deleteFollowGroup(gid: String, onComplete: (Boolean) -> Unit = {}) {
+        val uid = _uiState.value.activeAccount?.uid ?: run {
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch {
+            _groupEditorState.update { it.copy(isMutatingGroup = true) }
+            when (val res = timelineRepository.deleteFollowGroup(uid, gid)) {
+                is NetworkResult.Success -> {
+                    val previousGid = _uiState.value.currentGroup.gid
+                    val resolved = TimelineGroupOrderLogic.resolveActiveGroup(res.data, previousGid)
+                    _uiState.update { it.copy(groups = res.data, currentGroup = resolved) }
+                    if (resolved.gid != previousGid) {
+                        preferencesRepository.setSelectedGroupId(resolved.gid, uid)
+                        refreshWeiboTab(showRefreshSpinner = false)
+                    }
+                    _effects.emit(TimelineUiEffect.ShowMessage("已删除分组"))
+                    onComplete(true)
+                }
+                is NetworkResult.Failure -> {
+                    _effects.emit(TimelineUiEffect.ShowMessage(res.error.message))
+                    onComplete(false)
+                }
+            }
+            _groupEditorState.update { it.copy(isMutatingGroup = false) }
+        }
+    }
+
+    fun openGroupMemberDetail(gid: String) {
+        _groupEditorState.update {
+            GroupEditorUiState(
+                activeDetailGid = gid,
+                membersLoading = true,
+            )
+        }
+        loadGroupMembers(gid = gid, reset = true)
+    }
+
+    fun closeGroupMemberDetail() {
+        _groupEditorState.update {
+            it.copy(
+                activeDetailGid = null,
+                members = emptyList(),
+                membersError = null,
+                membersLoading = false,
+                membersLoadingMore = false,
+                followings = emptyList(),
+                followingError = null,
+            )
+        }
+    }
+
+    fun loadGroupMembers(gid: String, reset: Boolean = false) {
+        val uid = _uiState.value.activeAccount?.uid ?: return
+        val editor = _groupEditorState.value
+        val targetPage = if (reset) 1 else editor.membersNextPage
+        if (!reset && (editor.membersLoading || editor.membersLoadingMore || !editor.membersHasMore)) return
+
+        viewModelScope.launch {
+            _groupEditorState.update {
+                if (reset) {
+                    it.copy(membersLoading = true, membersError = null)
+                } else {
+                    it.copy(membersLoadingMore = true, membersError = null)
+                }
+            }
+            when (val res = timelineRepository.fetchGroupMembers(gid = gid, accountUid = uid, page = targetPage)) {
+                is NetworkResult.Success -> {
+                    _groupEditorState.update { state ->
+                        val merged = if (reset) {
+                            res.data.users
+                        } else {
+                            (state.members + res.data.users).distinctBy { it.user.uid }
+                        }
+                        state.copy(
+                            membersLoading = false,
+                            membersLoadingMore = false,
+                            membersHasMore = res.data.hasMore,
+                            membersNextPage = res.data.nextPage,
+                            members = merged,
+                            membersError = null,
+                        )
+                    }
+                }
+                is NetworkResult.Failure -> {
+                    _groupEditorState.update { state ->
+                        state.copy(
+                            membersLoading = false,
+                            membersLoadingMore = false,
+                            membersError = res.error.message,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun removeMemberFromGroup(gid: String, memberUid: String) {
+        viewModelScope.launch {
+            _groupEditorState.update { it.copy(removingMemberUids = it.removingMemberUids + memberUid) }
+            when (val res = timelineRepository.removeMemberFromGroup(gid = gid, uid = memberUid)) {
+                is NetworkResult.Success -> {
+                    _groupEditorState.update { state ->
+                        state.copy(
+                            members = state.members.filterNot { it.user.uid == memberUid },
+                            removingMemberUids = state.removingMemberUids - memberUid,
+                        )
+                    }
+                    _effects.emit(TimelineUiEffect.ShowMessage("已移出分组"))
+                }
+                is NetworkResult.Failure -> {
+                    _groupEditorState.update { state ->
+                        state.copy(removingMemberUids = state.removingMemberUids - memberUid)
+                    }
+                    _effects.emit(TimelineUiEffect.ShowMessage(res.error.message))
+                }
+            }
+        }
+    }
+
+    fun loadMyFollowings(reset: Boolean = false) {
+        val uid = _uiState.value.activeAccount?.uid ?: return
+        val editor = _groupEditorState.value
+        val targetPage = if (reset) 1 else editor.followingNextPage
+        if (!reset && (editor.followingLoading || editor.followingLoadingMore || !editor.followingHasMore)) return
+
+        viewModelScope.launch {
+            _groupEditorState.update {
+                if (reset) {
+                    it.copy(followingLoading = true, followingError = null)
+                } else {
+                    it.copy(followingLoadingMore = true, followingError = null)
+                }
+            }
+            when (val res = timelineRepository.fetchMyFollowingPage(accountUid = uid, page = targetPage)) {
+                is NetworkResult.Success -> {
+                    _groupEditorState.update { state ->
+                        val merged = if (reset) {
+                            res.data.users
+                        } else {
+                            (state.followings + res.data.users).distinctBy { it.user.uid }
+                        }
+                        state.copy(
+                            followingLoading = false,
+                            followingLoadingMore = false,
+                            followingHasMore = res.data.hasMore,
+                            followingNextPage = res.data.nextPage,
+                            followings = merged,
+                            followingError = null,
+                        )
+                    }
+                }
+                is NetworkResult.Failure -> {
+                    _groupEditorState.update { state ->
+                        state.copy(
+                            followingLoading = false,
+                            followingLoadingMore = false,
+                            followingError = res.error.message,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun addMembersToGroup(gid: String, uids: List<String>, onComplete: (Boolean) -> Unit = {}) {
+        val cleanUids = uids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanUids.isEmpty()) {
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch {
+            _groupEditorState.update { it.copy(addingMembers = true) }
+            when (val res = timelineRepository.addMembersToGroup(gid = gid, uids = cleanUids)) {
+                is NetworkResult.Success -> {
+                    _groupEditorState.update { it.copy(addingMembers = false) }
+                    _effects.emit(TimelineUiEffect.ShowMessage("已添加 ${cleanUids.size} 位成员"))
+                    loadGroupMembers(gid = gid, reset = true)
+                    onComplete(true)
+                }
+                is NetworkResult.Failure -> {
+                    _groupEditorState.update { it.copy(addingMembers = false) }
+                    _effects.emit(TimelineUiEffect.ShowMessage(res.error.message))
+                    onComplete(false)
+                }
+            }
+        }
+    }
+
+    // --- Direct Messages (Stage 1) ---
+
+    fun selectNotificationSubTab(tab: NotificationSubTab) {
+        if (_dmState.value.selectedSubTab == tab) return
+        _dmState.update { it.copy(selectedSubTab = tab) }
+        if (tab == NotificationSubTab.DIRECT_MESSAGES && _dmState.value.dmList.conversations.isEmpty()) {
+            refreshDirectMessages(showRefreshSpinner = false)
+        } else if (tab == NotificationSubTab.NOTICES && rawMessageNotices.value.isEmpty()) {
+            refreshMessageTab(showRefreshSpinner = false)
+        }
+    }
+
+    fun refreshDirectMessages(showRefreshSpinner: Boolean = false) {
+        if (_uiState.value.activeAccount == null) {
+            _dmState.update {
+                it.copy(
+                    dmList = DirectMessageListUiState(
+                        loadState = PageLoadState.EMPTY,
+                        requiresLogin = true,
+                    ),
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _dmState.update { st ->
+                val list = st.dmList
+                st.copy(
+                    dmList = list.copy(
+                        loadState = if (list.conversations.isEmpty() && !list.hasStrangerFolder) {
+                            PageLoadState.LOADING
+                        } else {
+                            PageLoadState.CONTENT
+                        },
+                        isRefreshing = showRefreshSpinner,
+                        errorMessage = null,
+                        requiresLogin = false,
+                    ),
+                )
+            }
+            when (val res = networkClient.fetchDmContacts(cursor = 0L, count = 50)) {
+                is NetworkResult.Success -> {
+                    val page = res.data
+                    val totalUnread = page.conversations.sumOf { it.unreadCount }
+                    val hasAny = page.conversations.isNotEmpty() || page.hasStrangerFolder
+                    _dmState.update { st ->
+                        st.copy(
+                            dmList = DirectMessageListUiState(
+                                loadState = if (hasAny) PageLoadState.CONTENT else PageLoadState.EMPTY,
+                                conversations = page.conversations,
+                                hasStrangerFolder = page.hasStrangerFolder,
+                                strangerFolderUnread = page.strangerFolderUnread,
+                                strangerFolderPreview = page.strangerFolderPreview,
+                                strangerFolderTime = page.strangerFolderTime,
+                                isRefreshing = false,
+                                isLoadingMore = false,
+                                hasMore = page.hasMore,
+                                nextCursor = page.nextCursor,
+                            ),
+                        )
+                    }
+                    _uiState.update { state ->
+                        state.copy(
+                            unreadSummary = state.unreadSummary.copy(
+                                dm = totalUnread.coerceAtLeast(state.unreadSummary.dm),
+                                dmPublic = page.strangerFolderUnread,
+                            ),
+                        )
+                    }
+                }
+                is NetworkResult.Failure -> {
+                    val currentList = _dmState.value.dmList
+                    if (currentList.conversations.isNotEmpty()) {
+                        _dmState.update { st ->
+                            st.copy(dmList = st.dmList.copy(isRefreshing = false))
+                        }
+                        _effects.emit(TimelineUiEffect.ShowMessage(res.error.message))
+                    } else {
+                        _dmState.update { st ->
+                            st.copy(
+                                dmList = st.dmList.copy(
+                                    loadState = if (res.error.category == WeiboErrorCategory.NO_NETWORK) {
+                                        PageLoadState.NO_NETWORK
+                                    } else {
+                                        PageLoadState.SERVICE_ERROR
+                                    },
+                                    isRefreshing = false,
+                                    errorMessage = res.error.message,
+                                    requiresLogin = res.error.category == WeiboErrorCategory.SESSION_EXPIRED,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadMoreDirectMessages() {
+        val current = _dmState.value.dmList
+        if (current.isLoadingMore || current.isRefreshing || !current.hasMore || current.nextCursor <= 0L) return
+        viewModelScope.launch {
+            _dmState.update { it.copy(dmList = it.dmList.copy(isLoadingMore = true)) }
+            when (val res = networkClient.fetchDmContacts(cursor = current.nextCursor, count = 50)) {
+                is NetworkResult.Success -> {
+                    _dmState.update { st ->
+                        val merged = (st.dmList.conversations + res.data.conversations).distinctBy { it.peerUid }
+                        st.copy(
+                            dmList = st.dmList.copy(
+                                conversations = merged,
+                                isLoadingMore = false,
+                                hasMore = res.data.hasMore && res.data.conversations.any { c ->
+                                    st.dmList.conversations.none { it.peerUid == c.peerUid }
+                                },
+                                nextCursor = res.data.nextCursor,
+                            ),
+                        )
+                    }
+                }
+                is NetworkResult.Failure -> {
+                    _dmState.update { it.copy(dmList = it.dmList.copy(isLoadingMore = false)) }
+                    _effects.emit(TimelineUiEffect.ShowMessage(res.error.message))
+                }
+            }
+        }
+    }
+
+    fun refreshStrangerMessages(showRefreshSpinner: Boolean = false) {
+        viewModelScope.launch {
+            _dmState.update { st ->
+                st.copy(
+                    strangerInbox = st.strangerInbox.copy(
+                        loadState = if (st.strangerInbox.conversations.isEmpty()) PageLoadState.LOADING else PageLoadState.CONTENT,
+                        isRefreshing = showRefreshSpinner,
+                        errorMessage = null,
+                    ),
+                )
+            }
+            when (val res = networkClient.fetchStrangerDmContacts(cursor = 0L, count = 50)) {
+                is NetworkResult.Success -> {
+                    _dmState.update { st ->
+                        st.copy(
+                            strangerInbox = StrangerInboxUiState(
+                                loadState = if (res.data.conversations.isNotEmpty()) PageLoadState.CONTENT else PageLoadState.EMPTY,
+                                conversations = res.data.conversations,
+                                isRefreshing = false,
+                                isLoadingMore = false,
+                                hasMore = res.data.hasMore,
+                                nextCursor = res.data.nextCursor,
+                            ),
+                        )
+                    }
+                }
+                is NetworkResult.Failure -> {
+                    val existing = _dmState.value.strangerInbox.conversations
+                    _dmState.update { st ->
+                        st.copy(
+                            strangerInbox = st.strangerInbox.copy(
+                                loadState = if (existing.isNotEmpty()) PageLoadState.CONTENT else PageLoadState.SERVICE_ERROR,
+                                isRefreshing = false,
+                                errorMessage = res.error.message,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadMoreStrangerMessages() {
+        val current = _dmState.value.strangerInbox
+        if (current.isLoadingMore || current.isRefreshing || !current.hasMore || current.nextCursor <= 0L) return
+        viewModelScope.launch {
+            _dmState.update { it.copy(strangerInbox = it.strangerInbox.copy(isLoadingMore = true)) }
+            when (val res = networkClient.fetchStrangerDmContacts(cursor = current.nextCursor, count = 50)) {
+                is NetworkResult.Success -> {
+                    _dmState.update { st ->
+                        val merged = (st.strangerInbox.conversations + res.data.conversations).distinctBy { it.peerUid }
+                        st.copy(
+                            strangerInbox = st.strangerInbox.copy(
+                                conversations = merged,
+                                isLoadingMore = false,
+                                hasMore = res.data.hasMore && res.data.conversations.any { c ->
+                                    st.strangerInbox.conversations.none { it.peerUid == c.peerUid }
+                                },
+                                nextCursor = res.data.nextCursor,
+                            ),
+                        )
+                    }
+                }
+                is NetworkResult.Failure -> {
+                    _dmState.update { it.copy(strangerInbox = it.strangerInbox.copy(isLoadingMore = false)) }
+                    _effects.emit(TimelineUiEffect.ShowMessage(res.error.message))
+                }
+            }
+        }
+    }
+
+    fun markAllDirectMessagesRead() {
+        val current = _dmState.value.dmList
+        val unreadPeers = current.conversations.filter { it.unreadCount > 0 }.map { it.peerUid }
+        viewModelScope.launch {
+            unreadPeers.forEach { uid ->
+                networkClient.markDmConversationRead(peerUid = uid, isStranger = false)
+            }
+            if (current.strangerFolderUnread > 0) {
+                networkClient.resetStrangerDmUnread()
+            }
+            _dmState.update { st ->
+                st.copy(
+                    dmList = st.dmList.copy(
+                        conversations = st.dmList.conversations.map { it.copy(unreadCount = 0) },
+                        strangerFolderUnread = 0,
+                    ),
+                )
+            }
+            _uiState.update { state ->
+                state.copy(unreadSummary = state.unreadSummary.copy(dm = 0, dmPublic = 0))
+            }
+            _effects.emit(TimelineUiEffect.ShowMessage("已将私聊标为已读"))
+        }
+    }
+
+    fun markAllStrangerMessagesRead() {
+        viewModelScope.launch {
+            networkClient.resetStrangerDmUnread()
+            _dmState.update { st ->
+                st.copy(
+                    strangerInbox = st.strangerInbox.copy(
+                        conversations = st.strangerInbox.conversations.map { it.copy(unreadCount = 0) },
+                    ),
+                    dmList = st.dmList.copy(strangerFolderUnread = 0),
+                )
+            }
+            _uiState.update { state ->
+                state.copy(unreadSummary = state.unreadSummary.copy(dmPublic = 0))
+            }
+            _effects.emit(TimelineUiEffect.ShowMessage("已清空未关注人未读红点"))
+        }
+    }
+
+    fun onDirectMessageUpdatedLocally(
+        peerUid: String,
+        lastText: String,
+        epochMs: Long,
+        clearedUnread: Boolean,
+    ) {
+        _dmState.update { st ->
+            val updatedConversations = st.dmList.conversations.map { conv ->
+                if (conv.peerUid == peerUid) {
+                    conv.copy(
+                        lastMessageText = lastText.ifBlank { conv.lastMessageText },
+                        lastMessageEpochMs = if (epochMs > 0L) epochMs else conv.lastMessageEpochMs,
+                        lastMessageTime = if (epochMs > 0L) WeiboTimeFormatter.formatRelativeTime(epochMs) else conv.lastMessageTime,
+                        unreadCount = if (clearedUnread) 0 else conv.unreadCount,
+                    )
+                } else {
+                    conv
+                }
+            }
+            val updatedStranger = st.strangerInbox.conversations.map { conv ->
+                if (conv.peerUid == peerUid) {
+                    conv.copy(
+                        lastMessageText = lastText.ifBlank { conv.lastMessageText },
+                        lastMessageEpochMs = if (epochMs > 0L) epochMs else conv.lastMessageEpochMs,
+                        lastMessageTime = if (epochMs > 0L) WeiboTimeFormatter.formatRelativeTime(epochMs) else conv.lastMessageTime,
+                        unreadCount = if (clearedUnread) 0 else conv.unreadCount,
+                    )
+                } else {
+                    conv
+                }
+            }
+            st.copy(
+                dmList = st.dmList.copy(conversations = updatedConversations),
+                strangerInbox = st.strangerInbox.copy(conversations = updatedStranger),
+            )
+        }
+        if (clearedUnread) {
+            refreshUnreadCounts()
+        }
+    }
+
+    fun openStartChatSheet() {
+        _dmState.update {
+            it.copy(
+                showStartChatSheet = true,
+                startChatState = it.startChatState.copy(query = "", remoteResults = emptyList(), errorMessage = null),
+            )
+        }
+        val uid = _uiState.value.activeAccount?.uid ?: return
+        if (_dmState.value.startChatState.followings.isEmpty()) {
+            viewModelScope.launch {
+                _dmState.update {
+                    it.copy(startChatState = it.startChatState.copy(isLoadingFollowings = true, errorMessage = null))
+                }
+                when (val res = networkClient.fetchFriendsList(uid = uid, page = 1)) {
+                    is NetworkResult.Success -> {
+                        _dmState.update {
+                            it.copy(
+                                startChatState = it.startChatState.copy(
+                                    isLoadingFollowings = false,
+                                    followings = res.data,
+                                ),
+                            )
+                        }
+                    }
+                    is NetworkResult.Failure -> {
+                        _dmState.update {
+                            it.copy(
+                                startChatState = it.startChatState.copy(
+                                    isLoadingFollowings = false,
+                                    errorMessage = res.error.message,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun closeStartChatSheet() {
+        _dmState.update { it.copy(showStartChatSheet = false) }
+    }
+
+    fun updateStartChatQuery(query: String) {
+        _dmState.update {
+            it.copy(startChatState = it.startChatState.copy(query = query, errorMessage = null))
+        }
+    }
+
+    fun searchUsersForStartChat() {
+        val keyword = _dmState.value.startChatState.query.trim()
+        if (keyword.isBlank()) return
+        viewModelScope.launch {
+            _dmState.update {
+                it.copy(startChatState = it.startChatState.copy(isSearchingRemote = true, errorMessage = null))
+            }
+            when (val res = networkClient.searchUsers(keyword = keyword, page = 1)) {
+                is NetworkResult.Success -> {
+                    _dmState.update {
+                        it.copy(
+                            startChatState = it.startChatState.copy(
+                                isSearchingRemote = false,
+                                remoteResults = res.data.users.map { profile -> profile.user },
+                            ),
+                        )
+                    }
+                }
+                is NetworkResult.Failure -> {
+                    _dmState.update {
+                        it.copy(
+                            startChatState = it.startChatState.copy(
+                                isSearchingRemote = false,
+                                errorMessage = res.error.message,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

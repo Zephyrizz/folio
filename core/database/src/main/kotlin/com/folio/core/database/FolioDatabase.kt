@@ -66,6 +66,31 @@ interface TimelineGroupDao {
 
     @Query("DELETE FROM timeline_groups WHERE account_uid = :accountUid")
     suspend fun deleteForAccount(accountUid: String)
+
+    @Query("DELETE FROM timeline_groups WHERE account_uid = :accountUid AND gid = :gid")
+    suspend fun deleteGroup(accountUid: String, gid: String)
+
+    @Query("DELETE FROM timeline_groups WHERE account_uid = :accountUid AND gid NOT IN (:keepGids)")
+    suspend fun deleteNotIn(accountUid: String, keepGids: List<String>)
+
+    @Query("UPDATE timeline_groups SET title = :title WHERE account_uid = :accountUid AND gid = :gid")
+    suspend fun updateTitle(accountUid: String, gid: String, title: String)
+
+    @Query("UPDATE timeline_groups SET is_hidden = :isHidden WHERE account_uid = :accountUid AND gid = :gid")
+    suspend fun updateHidden(accountUid: String, gid: String, isHidden: Boolean)
+
+    @Query("UPDATE timeline_groups SET sort_order = :sortOrder WHERE account_uid = :accountUid AND gid = :gid")
+    suspend fun updateSortOrder(accountUid: String, gid: String, sortOrder: Int)
+
+    @Transaction
+    suspend fun syncForAccount(accountUid: String, groups: List<TimelineGroupEntity>) {
+        if (groups.isEmpty()) {
+            deleteForAccount(accountUid)
+            return
+        }
+        upsertAll(groups)
+        deleteNotIn(accountUid, groups.map { it.gid })
+    }
 }
 
 @Dao
@@ -174,7 +199,7 @@ interface UserHistoryDao {
         StatusHistoryEntity::class,
         UserHistoryEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class FolioDatabase : RoomDatabase() {
@@ -200,6 +225,13 @@ abstract class FolioDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE drafts ADD COLUMN article_url TEXT")
                 db.execSQL("ALTER TABLE drafts ADD COLUMN error_message TEXT")
                 db.execSQL("ALTER TABLE drafts ADD COLUMN work_id TEXT")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE timeline_groups ADD COLUMN is_hidden INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE timeline_groups ADD COLUMN is_system INTEGER NOT NULL DEFAULT 0")
             }
         }
     }

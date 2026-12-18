@@ -87,7 +87,7 @@ object WeiboErrorMapper {
     )
 
     private val sessionExpiredCodes = setOf(
-        "-100", "10006", "21317", "21327", "21332", "5011031072", "5011031387", "invalid_access_token",
+        "-100", "10006", "21301", "21317", "21327", "21332", "5011031072", "5011031387", "invalid_access_token",
     )
 
     private val riskChallengeCodes = setOf(
@@ -102,7 +102,12 @@ object WeiboErrorMapper {
         httpCode: Int = 200,
     ): MappedWeiboError {
         val normalized = code?.trim()?.takeIf { it.isNotEmpty() }
-            ?: if (httpCode == 503) "503" else if (httpCode == 401 || httpCode == 403) "-100" else "-100000"
+            ?: when (httpCode) {
+                503 -> "503"
+                401, 403 -> "-100"
+                404, 405 -> "HTTP_$httpCode"
+                else -> "-100000"
+            }
 
         val category = when {
             normalized in sessionExpiredCodes || httpCode == 401 -> WeiboErrorCategory.SESSION_EXPIRED
@@ -113,7 +118,11 @@ object WeiboErrorMapper {
 
         val message = errorMessages[normalized]
             ?: serverMessage?.trim()?.takeIf { it.isNotEmpty() }
-            ?: "请求失败 ($normalized)"
+            ?: if (normalized == "HTTP_404" || normalized == "HTTP_405") {
+                "接口暂不支持或路径变更 ($normalized)"
+            } else {
+                "请求失败 ($normalized)"
+            }
 
         return MappedWeiboError(
             code = normalized,

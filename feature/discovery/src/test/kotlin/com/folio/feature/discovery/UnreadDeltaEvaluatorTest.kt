@@ -37,4 +37,17 @@ class UnreadDeltaEvaluatorTest {
         assertFalse(decision.shouldNotify)
         assertEquals("", decision.nextFingerprint)
     }
+
+    @Test
+    fun `evaluate respects includeDm toggle for direct message unread counts`() {
+        val dmOnly = UnreadCountSummary(dm = 2, dmPublic = 1)
+        val excluded = UnreadDeltaEvaluator.evaluate(dmOnly, previousFingerprint = "", includeDm = false)
+        assertFalse(excluded.shouldNotify)
+        assertEquals("", excluded.nextFingerprint)
+
+        val included = UnreadDeltaEvaluator.evaluate(dmOnly, previousFingerprint = "", includeDm = true)
+        assertTrue(included.shouldNotify)
+        assertEquals("0:0:0:0:0:2:1", included.nextFingerprint)
+        assertTrue(included.summaryText.contains("3条新私信"))
+    }
 }

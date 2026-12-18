@@ -55,7 +55,7 @@ class FolioAppContainer(context: Context) {
         FolioDatabase::class.java,
         "folio.db",
     )
-        .addMigrations(FolioDatabase.MIGRATION_1_2)
+        .addMigrations(FolioDatabase.MIGRATION_1_2, FolioDatabase.MIGRATION_2_3)
         .build()
 
     val cipher = TinkAndroidKeystoreCipher(appContext)

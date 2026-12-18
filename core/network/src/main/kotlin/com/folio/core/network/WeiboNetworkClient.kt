@@ -129,9 +129,19 @@ class WeiboNetworkClient(
                 val req = chain.request()
                 val host = req.url.host.lowercase()
                 val builder = req.newBuilder()
-                if (host.contains("sinaimg.cn") || host.contains("sinaimg.") || host.contains("weibocdn.com") || host.contains("weibo.cn") || host.contains("weibo.com") || host.contains("sinajs.cn")) {
-                    builder.header("Referer", "https://weibo.com/")
-                    builder.header("User-Agent", WeiboHeaderInterceptor.DESKTOP_USER_AGENT)
+                when {
+                    host == "upload.api.weibo.com" || host == "api.weibo.com" -> {
+                        builder.header("Referer", "https://api.weibo.com/chat")
+                        builder.header("User-Agent", WeiboHeaderInterceptor.DESKTOP_USER_AGENT)
+                        val cookieHeader = sessionStore.cookieHeaderForHost(host)
+                        if (cookieHeader.isNotBlank()) {
+                            builder.header("Cookie", cookieHeader)
+                        }
+                    }
+                    host.contains("sinaimg.cn") || host.contains("sinaimg.") || host.contains("weibocdn.com") || host.contains("weibo.cn") || host.contains("weibo.com") || host.contains("sinajs.cn") -> {
+                        builder.header("Referer", "https://weibo.com/")
+                        builder.header("User-Agent", WeiboHeaderInterceptor.DESKTOP_USER_AGENT)
+                    }
                 }
                 chain.proceed(builder.build())
             },
@@ -149,6 +159,18 @@ class WeiboNetworkClient(
         .client(apiOkHttpClient)
         .build()
         .create(WeiboWebAjaxApi::class.java)
+
+    val chatApi: WeiboChatApi = Retrofit.Builder()
+        .baseUrl("https://api.weibo.com/")
+        .client(apiOkHttpClient)
+        .build()
+        .create(WeiboChatApi::class.java)
+
+    val remindApi: WeiboRemindApi = Retrofit.Builder()
+        .baseUrl("https://rm.api.weibo.com/")
+        .client(apiOkHttpClient)
+        .build()
+        .create(WeiboRemindApi::class.java)
 
     suspend fun fetchSessionConfig(): NetworkResult<SessionSnapshot> {
         return executeGuarded(
@@ -185,10 +207,28 @@ class WeiboNetworkClient(
     }
 
     suspend fun fetchGroups(): NetworkResult<List<TimelineGroup>> {
-        return executeGuarded(
-            call = { webAjaxApi.getAllGroups() },
+        val primary = executeGuarded(
+            call = { webAjaxApi.getAllGroups(isNewSegment = 1, fetchHot = 0) },
             parser = { root, _ -> WeiboJsonParser.parseGroups(root) },
         )
+        if (primary is NetworkResult.Success && primary.data.isNotEmpty()) {
+            return primary
+        }
+        if (primary is NetworkResult.Failure &&
+            (primary.error.category == WeiboErrorCategory.SESSION_EXPIRED ||
+                primary.error.category == WeiboErrorCategory.NO_NETWORK)
+        ) {
+            return primary
+        }
+        val fallback = executeGuarded(
+            call = { webAjaxApi.getAllGroups(isNewSegment = 1, fetchHot = 1) },
+            parser = { root, _ -> WeiboJsonParser.parseGroups(root) },
+        )
+        return if (fallback is NetworkResult.Success || primary !is NetworkResult.Success) {
+            fallback
+        } else {
+            primary
+        }
     }
 
     suspend fun fetchFriendsTimeline(
@@ -652,6 +692,27 @@ class WeiboNetworkClient(
         val body = buildJsonObject { put("id", mid) }.toString().toRequestBody(jsonMediaType)
         return executeGuarded(
             call = { webAjaxApi.destroyStatus(body) },
+            parser = { _, _ -> Unit },
+        )
+    }
+
+    suspend fun deleteComment(cid: String): NetworkResult<Unit> {
+        val webRes = executeGuarded(
+            call = { webAjaxApi.destroyComment(cid = cid) },
+            parser = { _, _ -> Unit },
+        )
+        if (webRes is NetworkResult.Success) return webRes
+        if (webRes is NetworkResult.Failure && webRes.error.category == WeiboErrorCategory.NO_NETWORK) {
+            return webRes
+        }
+        var st = sessionStore.currentStToken().orEmpty()
+        if (st.isBlank()) {
+            fetchSessionConfig()
+            st = sessionStore.currentStToken().orEmpty()
+        }
+        if (st.isBlank()) return webRes
+        return executeGuarded(
+            call = { mobileApi.destroyComment(cid = cid, st = st) },
             parser = { _, _ -> Unit },
         )
     }
@@ -1454,12 +1515,15 @@ class WeiboNetworkClient(
             val root = runCatching { json.parseToJsonElement(bodyText) as? JsonObject }.getOrNull()
 
             val okInt = root?.get("ok")?.jsonPrimitive?.intOrNull
+            val errorCodeInt = root?.get("error_code")?.jsonPrimitive?.intOrNull
             val errnoStr = root?.get("errno")?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
                 ?: root?.get("error_code")?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
+                    ?.takeIf { it != "0" }
                 ?: okInt?.takeIf { it != 1 }?.toString()
             val serverMsg = root?.get("msg")?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
                 ?: root?.get("message")?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
                 ?: root?.get("errmsg")?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
+                ?: root?.get("error")?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
 
             if (WeiboErrorMapper.isRiskChallenge(errnoStr, bodyText)) {
                 val mapped = WeiboErrorMapper.map(errnoStr ?: "-1005", serverMsg, response.code())
@@ -1500,7 +1564,7 @@ class WeiboNetworkClient(
                 )
             }
 
-            if (!response.isSuccessful || root == null || (okInt != null && okInt != 1)) {
+            if (!response.isSuccessful || root == null || (okInt != null && okInt != 1) || (errorCodeInt != null && errorCodeInt != 0)) {
                 val mapped = WeiboErrorMapper.map(errnoStr, serverMsg, response.code())
                 return@withContext NetworkResult.Failure(mapped)
             }
@@ -1580,12 +1644,231 @@ class WeiboNetworkClient(
             call = { mobileApi.getUnreadCount() },
             parser = { root, _ -> WeiboJsonParser.parseUnreadCounts(root) },
         )
-        if (mobileRes is NetworkResult.Success) return mobileRes
+        val baseResult = if (mobileRes is NetworkResult.Success) {
+            mobileRes
+        } else {
+            executeGuarded(
+                allowRiskRetry = allowRiskRetry,
+                notifyOnExpired = notifyOnExpired,
+                call = { webAjaxApi.getUnreadCount() },
+                parser = { root, _ -> WeiboJsonParser.parseUnreadCounts(root) },
+            )
+        }
+        if (baseResult !is NetworkResult.Success) return baseResult
+
+        val dmCounts = (fetchDmUnreadCounts() as? NetworkResult.Success)?.data ?: (0 to 0)
+        return NetworkResult.Success(
+            data = baseResult.data.copy(
+                dm = dmCounts.first,
+                dmPublic = dmCounts.second,
+            ),
+            rawJson = baseResult.rawJson,
+        )
+    }
+
+    suspend fun fetchDmUnreadCounts(): NetworkResult<Pair<Int, Int>> = withContext(Dispatchers.IO) {
+        if (connectivityMonitor != null && !connectivityMonitor.isCurrentlyOnline()) {
+            return@withContext NetworkResult.Failure(
+                MappedWeiboError("NO_NETWORK", "当前无网络连接", WeiboErrorCategory.NO_NETWORK),
+            )
+        }
+        try {
+            val response = remindApi.getPushCount()
+            val raw = (response.body() ?: response.errorBody())?.string().orEmpty()
+            if (!response.isSuccessful || raw.isBlank()) {
+                return@withContext NetworkResult.Failure(WeiboErrorMapper.map(null, null, response.code()))
+            }
+            NetworkResult.Success(WeiboDirectMessageParser.parseDmUnreadCounts(raw), raw)
+        } catch (e: IOException) {
+            NetworkResult.Failure(MappedWeiboError("NO_NETWORK", e.message ?: "网络异常", WeiboErrorCategory.NO_NETWORK))
+        } catch (t: Throwable) {
+            NetworkResult.Failure(WeiboErrorMapper.map("-100000", t.message))
+        }
+    }
+
+    suspend fun fetchDmContacts(
+        cursor: Long = 0L,
+        count: Int = 50,
+    ): NetworkResult<DirectMessageContactPage> {
         return executeGuarded(
-            allowRiskRetry = allowRiskRetry,
-            notifyOnExpired = notifyOnExpired,
-            call = { webAjaxApi.getUnreadCount() },
-            parser = { root, _ -> WeiboJsonParser.parseUnreadCounts(root) },
+            allowRiskRetry = false,
+            notifyOnExpired = false,
+            call = {
+                chatApi.getContacts(
+                    count = count,
+                    cursor = cursor.takeIf { it > 0L },
+                )
+            },
+            parser = { root, _ ->
+                WeiboDirectMessageParser.parseContactPage(root, isStrangerList = false)
+            },
+        )
+    }
+
+    suspend fun fetchStrangerDmContacts(
+        cursor: Long = 0L,
+        count: Int = 50,
+    ): NetworkResult<DirectMessageContactPage> {
+        return executeGuarded(
+            allowRiskRetry = false,
+            notifyOnExpired = false,
+            call = {
+                chatApi.getStrangerContacts(
+                    count = count,
+                    cursor = cursor,
+                )
+            },
+            parser = { root, _ ->
+                WeiboDirectMessageParser.parseContactPage(root, isStrangerList = true)
+            },
+        )
+    }
+
+    suspend fun fetchDmConversation(
+        peerUid: String,
+        maxId: String = "0",
+        count: Int = 20,
+        isStranger: Boolean = false,
+    ): NetworkResult<DirectMessageHistoryPage> {
+        val primary = executeGuarded(
+            allowRiskRetry = false,
+            notifyOnExpired = false,
+            call = {
+                if (isStranger) {
+                    chatApi.getStrangerConversation(uid = peerUid, maxId = maxId, count = count)
+                } else {
+                    chatApi.getConversation(uid = peerUid, maxId = maxId, count = count)
+                }
+            },
+            parser = { root, _ ->
+                WeiboDirectMessageParser.parseHistoryPage(root, countHint = count)
+            },
+        )
+        if (isStranger) {
+            if (primary is NetworkResult.Success && primary.data.messages.isNotEmpty()) {
+                return primary
+            }
+            val fallback = executeGuarded(
+                allowRiskRetry = false,
+                notifyOnExpired = false,
+                call = { chatApi.getConversation(uid = peerUid, maxId = maxId, count = count) },
+                parser = { root, _ -> WeiboDirectMessageParser.parseHistoryPage(root, countHint = count) },
+            )
+            return if (fallback is NetworkResult.Success && fallback.data.messages.isNotEmpty()) {
+                fallback
+            } else {
+                primary
+            }
+        }
+        if (primary is NetworkResult.Success && primary.data.messages.isEmpty() && maxId == "0") {
+            val strangerFallback = executeGuarded(
+                allowRiskRetry = false,
+                notifyOnExpired = false,
+                call = { chatApi.getStrangerConversation(uid = peerUid, maxId = maxId, count = count) },
+                parser = { root, _ -> WeiboDirectMessageParser.parseHistoryPage(root, countHint = count) },
+            )
+            if (strangerFallback is NetworkResult.Success && strangerFallback.data.messages.isNotEmpty()) {
+                return strangerFallback
+            }
+        }
+        return primary
+    }
+
+    suspend fun sendDirectMessageText(
+        peerUid: String,
+        text: String,
+    ): NetworkResult<DirectMessageItem> {
+        val extensions = buildJsonObject { put("clientid", "folio_${UUID.randomUUID().toString().take(8)}") }.toString()
+        return executeGuarded(
+            notifyOnExpired = true,
+            call = {
+                chatApi.sendDirectMessage(
+                    uid = peerUid,
+                    text = text,
+                    extensions = extensions,
+                )
+            },
+            parser = { root, _ ->
+                val msgObj = (root["direct_message"] as? JsonObject) ?: root
+                WeiboDirectMessageParser.parseSingleMessage(msgObj)
+            },
+        )
+    }
+
+    suspend fun uploadDirectMessageImage(
+        peerUid: String,
+        bytes: ByteArray,
+        fileName: String,
+        mimeType: String,
+    ): NetworkResult<String> {
+        val mediaType = runCatching { mimeType.toMediaType() }.getOrElse { "image/jpeg".toMediaType() }
+        val filePart = MultipartBody.Part.createFormData(
+            name = "blob",
+            filename = fileName.ifBlank { "image.jpg" },
+            body = bytes.toRequestBody(mediaType),
+        )
+        return executeGuarded(
+            notifyOnExpired = true,
+            call = {
+                chatApi.uploadImage(
+                    uid = peerUid,
+                    file = filePart,
+                )
+            },
+            parser = { root, _ ->
+                WeiboDirectMessageParser.parseUploadFid(root)
+                    ?: throw IllegalStateException("图片上传未返回有效标识")
+            },
+        )
+    }
+
+    suspend fun sendDirectMessageImage(
+        peerUid: String,
+        fid: String,
+    ): NetworkResult<DirectMessageItem> {
+        val extensions = buildJsonObject { put("clientid", "folio_${UUID.randomUUID().toString().take(8)}") }.toString()
+        return executeGuarded(
+            notifyOnExpired = true,
+            call = {
+                chatApi.sendDirectMessage(
+                    uid = peerUid,
+                    text = "分享图片",
+                    fids = fid,
+                    mediaType = 1,
+                    extensions = extensions,
+                )
+            },
+            parser = { root, _ ->
+                val msgObj = (root["direct_message"] as? JsonObject) ?: root
+                WeiboDirectMessageParser.parseSingleMessage(msgObj)
+            },
+        )
+    }
+
+    suspend fun markDmConversationRead(
+        peerUid: String,
+        isStranger: Boolean = false,
+    ): NetworkResult<Unit> {
+        return executeGuarded(
+            allowRiskRetry = false,
+            notifyOnExpired = false,
+            call = {
+                if (isStranger) {
+                    chatApi.markStrangerConversationRead(uid = peerUid)
+                } else {
+                    chatApi.markConversationRead(uid = peerUid)
+                }
+            },
+            parser = { _, _ -> Unit },
+        )
+    }
+
+    suspend fun resetStrangerDmUnread(): NetworkResult<Unit> {
+        return executeGuarded(
+            allowRiskRetry = false,
+            notifyOnExpired = false,
+            call = { chatApi.resetStrangerUnread() },
+            parser = { _, _ -> Unit },
         )
     }
 
@@ -1779,21 +2062,31 @@ class WeiboNetworkClient(
     }
 
     suspend fun fetchUserAlbum(uid: String, sinceId: String = "0"): NetworkResult<UserAlbumPage> {
+        fun extractItemsFromStatuses(statuses: List<WeiboStatus>): List<WeiboMediaItem> {
+            return statuses.flatMap { st ->
+                val monthLabel = WeiboJsonParser.formatAlbumMonthFromEpoch(st.createdAtEpochMs)
+                val caption = st.textPlain.takeIf { it.isNotBlank() }
+                st.mediaItems.map { media ->
+                    media.copy(
+                        sourceMid = media.sourceMid ?: st.mid,
+                        sourceText = media.sourceText ?: caption,
+                        timelineMonthLabel = media.timelineMonthLabel ?: monthLabel,
+                    )
+                }
+            }.filter {
+                it.type == WeiboMediaType.IMAGE ||
+                    it.type == WeiboMediaType.GIF ||
+                    it.type == WeiboMediaType.LIVE_PHOTO
+            }.distinctBy { it.id }
+        }
+
         if (sinceId.startsWith("fallback:")) {
             val fallbackPage = sinceId.removePrefix("fallback:").toIntOrNull() ?: 1
             return when (val res = fetchUserStatuses(uid = uid, page = fallbackPage, filter = ProfileStatusFilter.IMAGE)) {
                 is NetworkResult.Success -> {
-                    val items = res.data.statuses
-                        .flatMap { it.mediaItems }
-                        .filter {
-                            it.type == WeiboMediaType.IMAGE ||
-                                it.type == WeiboMediaType.GIF ||
-                                it.type == WeiboMediaType.LIVE_PHOTO
-                        }
-                        .distinctBy { it.id }
                     NetworkResult.Success(
                         UserAlbumPage(
-                            items = items,
+                            items = extractItemsFromStatuses(res.data.statuses),
                             nextSinceId = "fallback:${fallbackPage + 1}",
                             hasMore = res.data.hasMore && res.data.statuses.isNotEmpty(),
                         ),
@@ -1804,7 +2097,7 @@ class WeiboNetworkClient(
         }
         val wallRes = executeGuarded(
             notifyOnExpired = false,
-            call = { webAjaxApi.getUserImageWall(uid = uid, sinceId = sinceId) },
+            call = { webAjaxApi.getUserImageWall(uid = uid, sinceId = sinceId, hasAlbum = sinceId == "0") },
             parser = { root, _ -> WeiboJsonParser.parseUserImageWall(root) },
         )
         if (wallRes is NetworkResult.Success && (wallRes.data.items.isNotEmpty() || sinceId != "0")) {
@@ -1812,17 +2105,9 @@ class WeiboNetworkClient(
         }
         return when (val res = fetchUserStatuses(uid = uid, page = 1, filter = ProfileStatusFilter.IMAGE)) {
             is NetworkResult.Success -> {
-                val items = res.data.statuses
-                    .flatMap { it.mediaItems }
-                    .filter {
-                        it.type == WeiboMediaType.IMAGE ||
-                            it.type == WeiboMediaType.GIF ||
-                            it.type == WeiboMediaType.LIVE_PHOTO
-                    }
-                    .distinctBy { it.id }
                 NetworkResult.Success(
                     UserAlbumPage(
-                        items = items,
+                        items = extractItemsFromStatuses(res.data.statuses),
                         nextSinceId = "fallback:2",
                         hasMore = res.data.hasMore && res.data.statuses.isNotEmpty(),
                     ),
@@ -2022,18 +2307,171 @@ class WeiboNetworkClient(
         )
     }
 
-    suspend fun updateUserGroupMembership(uid: String, groupIds: List<String>): NetworkResult<Unit> {
-        val body = buildJsonObject {
-            put("uids", uid)
-            put(
-                "list_ids",
-                buildJsonArray {
-                    groupIds.distinct().forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
-                },
-            )
-        }.toString().toRequestBody(jsonMediaType)
+    suspend fun fetchProfileCustomGroups(): NetworkResult<List<TimelineGroup>> {
         return executeGuarded(
-            call = { webAjaxApi.updateGroupMembers(body) },
+            call = { webAjaxApi.getProfileGroups(showBilateral = 1) },
+            parser = { root, _ -> WeiboJsonParser.parseProfileCustomGroups(root) },
+        )
+    }
+
+    suspend fun fetchUserGroupIds(uid: String): NetworkResult<List<String>> {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) {
+            return NetworkResult.Failure(
+                MappedWeiboError("INVALID_UID", "无效用户ID", WeiboErrorCategory.API_ERROR),
+            )
+        }
+        return executeGuarded(
+            notifyOnExpired = false,
+            call = { webAjaxApi.getUserGroupList(uid = cleanUid) },
+            parser = { root, _ -> WeiboJsonParser.parseUserGroupIds(root) },
+        )
+    }
+
+    suspend fun updateUserGroupMembership(
+        uid: String,
+        groupIds: List<String>,
+        originGroupIds: List<String>? = null,
+    ): NetworkResult<Unit> {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) {
+            return NetworkResult.Failure(
+                MappedWeiboError("INVALID_UID", "无效用户ID", WeiboErrorCategory.API_ERROR),
+            )
+        }
+        val resolvedOrigin = originGroupIds
+            ?: (fetchUserGroupIds(cleanUid) as? NetworkResult.Success)?.data
+            ?: emptyList()
+        val body = buildSetGroupPayload(
+            uids = listOf(cleanUid),
+            listIds = groupIds,
+            originListIds = resolvedOrigin,
+        ).toRequestBody(jsonMediaType)
+        return executeGuarded(
+            call = { webAjaxApi.setUserGroup(body) },
+            parser = { _, _ -> Unit },
+        )
+    }
+
+    suspend fun createFollowGroup(name: String): NetworkResult<TimelineGroup?> {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) {
+            return NetworkResult.Failure(
+                MappedWeiboError("GROUP_NAME_EMPTY", "分组名称不能为空", WeiboErrorCategory.API_ERROR),
+            )
+        }
+        if (cleanName.length > 16) {
+            return NetworkResult.Failure(
+                MappedWeiboError("GROUP_NAME_TOO_LONG", "分组名称最多 16 个字", WeiboErrorCategory.API_ERROR),
+            )
+        }
+        val body = buildCreateGroupPayload(cleanName).toRequestBody(jsonMediaType)
+        return executeGuarded(
+            call = { webAjaxApi.createGroup(body) },
+            parser = { root, _ -> WeiboJsonParser.parseCreatedGroup(root, cleanName) },
+        )
+    }
+
+    suspend fun renameFollowGroup(gid: String, newName: String): NetworkResult<Unit> {
+        val cleanGid = gid.trim()
+        val cleanName = newName.trim()
+        if (cleanGid.isBlank()) {
+            return NetworkResult.Failure(
+                MappedWeiboError("GROUP_ID_EMPTY", "无效分组标识", WeiboErrorCategory.API_ERROR),
+            )
+        }
+        if (cleanName.isBlank()) {
+            return NetworkResult.Failure(
+                MappedWeiboError("GROUP_NAME_EMPTY", "分组名称不能为空", WeiboErrorCategory.API_ERROR),
+            )
+        }
+        if (cleanName.length > 16) {
+            return NetworkResult.Failure(
+                MappedWeiboError("GROUP_NAME_TOO_LONG", "分组名称最多 16 个字", WeiboErrorCategory.API_ERROR),
+            )
+        }
+        val body = buildRenameGroupPayload(cleanGid, cleanName).toRequestBody(jsonMediaType)
+        return executeGuarded(
+            call = { webAjaxApi.updateGroup(body) },
+            parser = { _, _ -> Unit },
+        )
+    }
+
+    suspend fun deleteFollowGroup(gid: String): NetworkResult<Unit> {
+        val cleanGid = gid.trim()
+        if (cleanGid.isBlank()) {
+            return NetworkResult.Failure(
+                MappedWeiboError("GROUP_ID_EMPTY", "无效分组标识", WeiboErrorCategory.API_ERROR),
+            )
+        }
+        val body = buildDeleteGroupPayload(cleanGid).toRequestBody(jsonMediaType)
+        return executeGuarded(
+            call = { webAjaxApi.destroyGroup(body) },
+            parser = { _, _ -> Unit },
+        )
+    }
+
+    suspend fun fetchGroupMembers(
+        gid: String,
+        accountUid: String,
+        page: Int = 1,
+    ): NetworkResult<UserRelationPage> {
+        val cleanGid = gid.trim()
+        if (cleanGid.isBlank()) {
+            return NetworkResult.Failure(
+                MappedWeiboError("GROUP_ID_EMPTY", "无效分组标识", WeiboErrorCategory.API_ERROR),
+            )
+        }
+        return executeGuarded(
+            call = { webAjaxApi.getGroupMembers(listId = cleanGid, page = page) },
+            parser = { root, _ -> WeiboJsonParser.parseUserRelationPage(root, page) },
+        )
+    }
+
+    suspend fun addMembersToGroup(gid: String, uids: List<String>): NetworkResult<Unit> {
+        val cleanGid = gid.trim()
+        val cleanUids = uids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanGid.isBlank() || cleanUids.isEmpty()) {
+            return NetworkResult.Failure(
+                MappedWeiboError("GROUP_MEMBER_EMPTY", "请选择要加入分组的关注用户", WeiboErrorCategory.API_ERROR),
+            )
+        }
+        for (uid in cleanUids) {
+            val originIds = (fetchUserGroupIds(uid) as? NetworkResult.Success)?.data.orEmpty()
+            val targetIds = (originIds + cleanGid).distinct()
+            val body = buildSetGroupPayload(
+                uids = listOf(uid),
+                listIds = targetIds,
+                originListIds = originIds,
+            ).toRequestBody(jsonMediaType)
+            val res = executeGuarded(
+                call = { webAjaxApi.setUserGroup(body) },
+                parser = { _, _ -> Unit },
+            )
+            if (res is NetworkResult.Failure) {
+                return res
+            }
+        }
+        return NetworkResult.Success(Unit)
+    }
+
+    suspend fun removeMemberFromGroup(gid: String, uid: String): NetworkResult<Unit> {
+        val cleanGid = gid.trim()
+        val cleanUid = uid.trim()
+        if (cleanGid.isBlank() || cleanUid.isBlank()) {
+            return NetworkResult.Failure(
+                MappedWeiboError("GROUP_MEMBER_EMPTY", "无效分组或成员标识", WeiboErrorCategory.API_ERROR),
+            )
+        }
+        val originIds = (fetchUserGroupIds(cleanUid) as? NetworkResult.Success)?.data ?: listOf(cleanGid)
+        val targetIds = originIds.filterNot { it == cleanGid }
+        val body = buildSetGroupPayload(
+            uids = listOf(cleanUid),
+            listIds = targetIds,
+            originListIds = originIds,
+        ).toRequestBody(jsonMediaType)
+        return executeGuarded(
+            call = { webAjaxApi.setUserGroup(body) },
             parser = { _, _ -> Unit },
         )
     }
@@ -2219,6 +2657,40 @@ class WeiboNetworkClient(
         private const val DESKTOP_UPLOAD_SOURCE = "339644097"
         private const val MAX_VIDEO_BYTES = 4L * 1024L * 1024L * 1024L
     }
+}
+
+internal fun buildCreateGroupPayload(name: String, isOpen: Boolean = false): String =
+    buildJsonObject {
+        put("name", name.trim())
+        put("isOpen", isOpen)
+    }.toString()
+
+internal fun buildRenameGroupPayload(gid: String, newName: String, isOpen: Boolean = false): String =
+    buildJsonObject {
+        put("name", newName.trim())
+        put("isOpen", isOpen)
+        put("list_id", gid.trim())
+    }.toString()
+
+internal fun buildDeleteGroupPayload(gid: String): String =
+    buildJsonObject {
+        put("list_id", gid.trim())
+    }.toString()
+
+internal fun buildSetGroupPayload(
+    uids: List<String>,
+    listIds: List<String>,
+    originListIds: List<String>,
+): String {
+    val cleanUids = uids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    val cleanListIds = listIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    val cleanOriginIds = originListIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    return buildJsonObject {
+        put("uids", cleanUids.joinToString(","))
+        put("list_ids", cleanListIds.joinToString(","))
+        put("list_name", "")
+        put("origin_list_ids", cleanOriginIds.joinToString(","))
+    }.toString()
 }
 
 internal fun buildFollowUserPayload(uid: String, follow: Boolean): String {

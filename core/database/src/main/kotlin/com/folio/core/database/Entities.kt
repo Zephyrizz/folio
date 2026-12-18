@@ -40,6 +40,10 @@ data class TimelineGroupEntity(
     val groupType: String,
     @ColumnInfo(name = "sort_order")
     val sortOrder: Int = 0,
+    @ColumnInfo(name = "is_hidden")
+    val isHidden: Boolean = false,
+    @ColumnInfo(name = "is_system")
+    val isSystem: Boolean = false,
     @ColumnInfo(name = "cached_statuses_json")
     val cachedStatusesJson: String = "",
     @ColumnInfo(name = "cached_at")

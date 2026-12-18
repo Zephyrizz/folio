@@ -662,6 +662,58 @@ class StatusDetailController(
         }
     }
 
+    fun deleteComment(comment: WeiboComment) {
+        scope.launch {
+            when (val res = networkClient.deleteComment(comment.id)) {
+                is NetworkResult.Success -> {
+                    var nextStatus: WeiboStatus? = null
+                    _uiState.update { state ->
+                        val updatedComments = state.comments
+                            .filterNot { it.id == comment.id }
+                            .map { parent ->
+                                val hadSub = parent.subComments.any { it.id == comment.id }
+                                if (hadSub) {
+                                    parent.copy(
+                                        subComments = parent.subComments.filterNot { it.id == comment.id },
+                                        totalSubCommentsCount = (parent.totalSubCommentsCount - 1).coerceAtLeast(0),
+                                    )
+                                } else {
+                                    parent
+                                }
+                            }
+                        val deletingRootSub = state.activeSubCommentRoot?.id == comment.id
+                        val updatedSubList = if (deletingRootSub) {
+                            emptyList()
+                        } else {
+                            state.subComments.filterNot { it.id == comment.id }
+                        }
+                        val updatedSubRoot = when {
+                            deletingRootSub -> null
+                            state.activeSubCommentRoot != null && state.subComments.any { it.id == comment.id } ->
+                                state.activeSubCommentRoot.copy(
+                                    totalSubCommentsCount = (state.activeSubCommentRoot.totalSubCommentsCount - 1).coerceAtLeast(0),
+                                )
+                            else -> state.activeSubCommentRoot
+                        }
+                        val updatedStatus = state.status.copy(
+                            commentsCount = (state.status.commentsCount - 1).coerceAtLeast(0),
+                        )
+                        nextStatus = updatedStatus
+                        state.copy(
+                            status = updatedStatus,
+                            comments = updatedComments,
+                            activeSubCommentRoot = updatedSubRoot,
+                            subComments = updatedSubList,
+                        )
+                    }
+                    nextStatus?.let { onStatusMutated(it) }
+                    onToast("评论已删除")
+                }
+                is NetworkResult.Failure -> onToast("删除评论失败：${res.error.message}")
+            }
+        }
+    }
+
     fun syncStatus(latest: WeiboStatus) {
         if (latest.mid == _uiState.value.status.mid) {
             _uiState.update { it.copy(status = latest) }

@@ -74,8 +74,11 @@ fun WeiboRichText(
     links: List<WeiboLinkItem> = emptyList(),
     style: TextStyle = LocalTextStyle.current,
     color: Color = MaterialTheme.colorScheme.onSurface,
+    linkColor: Color = FolioDesign.tokens.searchBlue,
+    trailingSuffix: String? = null,
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
+    onTextLayout: ((TextLayoutResult) -> Unit)? = null,
     onLinkClick: ((String) -> Unit)? = null,
     onImageLinkClick: ((WeiboMediaItem) -> Unit)? = null,
     onImageLinksClick: ((List<WeiboMediaItem>) -> Unit)? = null,
@@ -83,12 +86,13 @@ fun WeiboRichText(
     onTopicClick: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val highlightColor = FolioDesign.tokens.searchBlue
+    val highlightColor = linkColor
 
     val parsed = remember(
         text,
         links,
         highlightColor,
+        trailingSuffix,
         onLinkClick,
         onImageLinkClick,
         onImageLinksClick,
@@ -236,6 +240,11 @@ fun WeiboRichText(
             if (lastIdx < text.length) {
                 append(text.substring(lastIdx))
             }
+            if (!trailingSuffix.isNullOrBlank()) {
+                withStyle(SpanStyle(color = highlightColor)) {
+                    append(trailingSuffix)
+                }
+            }
         }
         ParsedRichText(
             annotated = built,
@@ -309,7 +318,10 @@ fun WeiboRichText(
         color = color,
         maxLines = maxLines,
         overflow = overflow,
-        onTextLayout = { layoutResult = it },
+        onTextLayout = { result ->
+            layoutResult = result
+            onTextLayout?.invoke(result)
+        },
         modifier = modifier.then(hitModifier),
     )
 }

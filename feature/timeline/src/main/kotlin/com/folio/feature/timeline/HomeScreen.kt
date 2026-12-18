@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -50,9 +51,11 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.automirrored.rounded.Article
+import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.Add
@@ -61,12 +64,14 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
@@ -88,6 +93,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -116,6 +122,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -132,6 +139,7 @@ import com.folio.core.ui.FolioCircleIconButton
 import com.folio.core.ui.FolioDesign
 import com.folio.core.ui.FolioEaseOut
 import com.folio.core.ui.FolioFrostedDockBackdrop
+import com.folio.core.ui.FolioFrostedSurfaceBackdrop
 import com.folio.core.ui.FolioHairlineDivider
 import com.folio.core.ui.FolioMotion
 import com.folio.core.ui.FolioStateContainer
@@ -139,6 +147,7 @@ import com.folio.core.ui.WeiboStatusCard
 import com.folio.core.ui.rememberFolioHaptics
 import com.folio.core.ui.folioDockActivePill
 import com.folio.core.ui.folioFrostedDockShadow
+import com.folio.core.ui.folioFrostedSurfaceShadow
 import com.folio.core.ui.folioRaisedSurface
 import com.folio.feature.auth.AccountManagerSheet
 import com.folio.feature.auth.WebLoginMode
@@ -146,6 +155,9 @@ import com.folio.feature.auth.WeiboWebLoginScreen
 import com.folio.feature.media.MediaGalleryOverlay
 import com.folio.feature.media.VideoPipBridge
 import com.folio.feature.media.VideoPlayerOverlay
+import com.folio.feature.timeline.chat.DirectMessageListContent
+import com.folio.feature.timeline.chat.NotificationSubTab
+import com.folio.feature.timeline.chat.StartDirectMessageSheet
 import com.folio.feature.timeline.detail.BrowseHistorySheet
 import com.folio.feature.timeline.detail.LongArticleReaderScreen
 import com.folio.feature.timeline.detail.StatusDetailScreen
@@ -171,6 +183,7 @@ fun HomeScreen(
     videoPipBridge: VideoPipBridge,
     imageOkHttpClient: OkHttpClient,
     onOpenSettings: () -> Unit = {},
+    onOpenGroupManager: () -> Unit = {},
     onOpenComposer: () -> Unit = {},
     onOpenDraftBox: () -> Unit = {},
     onOpenRepostComposer: (WeiboStatus, String) -> Unit = { _, _ -> },
@@ -182,11 +195,15 @@ fun HomeScreen(
     onOpenSuperTopic: (containerId: String, title: String) -> Unit = { _, _ -> },
     onOpenQrScanner: () -> Unit = {},
     onOpenLink: (url: String) -> Unit = {},
+    onOpenDirectMessage: (WeiboUser, Boolean) -> Unit = { _, _ -> },
+    onOpenStrangerInbox: () -> Unit = {},
+    onOpenWebChat: () -> Unit = {},
     onToggleUnreadPolling: (enabled: Boolean, intervalMinutes: Int) -> Unit = { _, _ -> },
     renderFullscreenMediaOverlays: Boolean = true,
     onMoveTaskToBack: () -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val dmState by viewModel.dmState.collectAsStateWithLifecycle()
     val isInPipMode by videoPipBridge.isInPipMode.collectAsStateWithLifecycle()
     val tokens = FolioDesign.tokens
 
@@ -213,6 +230,7 @@ fun HomeScreen(
 
     val weiboListState = rememberLazyListState()
     val messageListState = rememberLazyListState()
+    val dmListState = rememberLazyListState()
     val hotListState = rememberLazyListState()
     val mineListState = rememberLazyListState()
 
@@ -244,7 +262,11 @@ fun HomeScreen(
 
     fun listStateFor(tab: HomeTab): LazyListState = when (tab) {
         HomeTab.WEIBO -> weiboListState
-        HomeTab.MESSAGE -> messageListState
+        HomeTab.MESSAGE -> if (dmState.selectedSubTab == NotificationSubTab.DIRECT_MESSAGES) {
+            dmListState
+        } else {
+            messageListState
+        }
         HomeTab.HOT -> hotListState
     }
 
@@ -292,10 +314,12 @@ fun HomeScreen(
 
     val autoHideBars = state.preferences.autoHideBarsOnScroll
     var chromeBarsVisible by remember { mutableStateOf(true) }
+    val popoverOpenState by rememberUpdatedState(groupPopoverOpen)
 
     val chromeScrollConnection = remember(autoHideBars) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (popoverOpenState) return Offset.Zero
                 if (!autoHideBars) return Offset.Zero
                 if (available.y < -10f) {
                     chromeBarsVisible = false
@@ -308,7 +332,11 @@ fun HomeScreen(
         }
     }
 
-    val activeListState = if (mineTabSelected) mineListState else listStateFor(state.selectedTab)
+    val activeListState = when {
+        mineTabSelected -> mineListState
+        state.selectedTab == HomeTab.MESSAGE && dmState.selectedSubTab == NotificationSubTab.DIRECT_MESSAGES -> dmListState
+        else -> listStateFor(state.selectedTab)
+    }
     LaunchedEffect(state.selectedTab, mineTabSelected, autoHideBars) {
         chromeBarsVisible = true
     }
@@ -489,7 +517,7 @@ fun HomeScreen(
                                     onClick = { selectDockTab(dockTab) },
                                     icon = {
                                         val unread = if (dockTab == BottomDockTab.NOTIFICATIONS) {
-                                            state.unreadSummary.totalInteractCount
+                                            state.unreadSummary.totalAllCount
                                         } else {
                                             0
                                         }
@@ -624,69 +652,102 @@ fun HomeScreen(
                                         }
                                     }
 
-                                    BottomDockTab.NOTIFICATIONS -> MessageCenterContent(
-                                        selectedCategory = state.messageCategory,
-                                        unreadSummary = state.unreadSummary,
-                                        feed = state.messageNoticeFeed,
-                                        listState = messageListState,
-                                        pollingEnabled = state.preferences.unreadPollingEnabled,
-                                        pollingIntervalMinutes = state.preferences.unreadPollingIntervalMinutes,
-                                        topInsetExtra = topContentInset,
-                                        bottomInsetExtra = bottomContentInset,
-                                        requiresLogin = state.activeAccount == null,
-                                        onSelectCategory = { cat ->
-                                            haptics.tick()
-                                            viewModel.selectMessageCategory(cat)
-                                        },
-                                        onRefresh = { viewModel.refreshMessageTab(showRefreshSpinner = true) },
-                                        onLoadMore = viewModel::loadMoreMessages,
-                                        onLoginClick = { viewModel.openWebLogin(WebLoginMode.ADD_ACCOUNT) },
-                                        onTogglePolling = {
-                                            val next = !state.preferences.unreadPollingEnabled
-                                            haptics.toggle(next)
-                                            viewModel.setUnreadPollingEnabled(next)
-                                            onToggleUnreadPolling(next, state.preferences.unreadPollingIntervalMinutes)
-                                        },
-                                        onNoticeOpenTarget = { notice ->
-                                            val target = notice.targetStatus
-                                            val targetMid = notice.targetMid
-                                            when {
-                                                target != null -> viewModel.openStatusDetail(
-                                                    status = target,
-                                                    anchorCommentId = notice.anchorCommentId,
-                                                    replaceRoot = true,
+                                    BottomDockTab.NOTIFICATIONS -> {
+                                        AnimatedContent(
+                                            targetState = dmState.selectedSubTab == NotificationSubTab.DIRECT_MESSAGES,
+                                            transitionSpec = {
+                                                fadeIn(tween(FolioMotion.DurationFast, easing = FolioEaseOut)) togetherWith
+                                                    fadeOut(tween(140, easing = FolioEaseOut))
+                                            },
+                                            label = "notificationSubTabFade",
+                                        ) { isDmTab ->
+                                            if (isDmTab) {
+                                                DirectMessageListContent(
+                                                    feed = dmState.dmList,
+                                                    listState = dmListState,
+                                                    topInsetExtra = topContentInset,
+                                                    bottomInsetExtra = bottomContentInset,
+                                                    requiresLogin = state.activeAccount == null,
+                                                    hasUnreadDm = state.unreadSummary.totalDmCount > 0 ||
+                                                        dmState.dmList.conversations.any { it.unreadCount > 0 } ||
+                                                        dmState.dmList.strangerFolderUnread > 0,
+                                                    onRefresh = { viewModel.refreshDirectMessages(showRefreshSpinner = true) },
+                                                    onLoadMore = viewModel::loadMoreDirectMessages,
+                                                    onLoginClick = { viewModel.openWebLogin(WebLoginMode.ADD_ACCOUNT) },
+                                                    onOpenConversation = { conv ->
+                                                        onOpenDirectMessage(conv.peerUser, conv.isStranger)
+                                                    },
+                                                    onOpenStrangerInbox = onOpenStrangerInbox,
+                                                    onMarkAllRead = viewModel::markAllDirectMessagesRead,
+                                                    onOpenWebChat = onOpenWebChat,
                                                 )
-                                                !targetMid.isNullOrBlank() -> viewModel.openStatusByMid(
-                                                    mid = targetMid,
-                                                    anchorCommentId = notice.anchorCommentId,
+                                            } else {
+                                                MessageCenterContent(
+                                                    selectedCategory = state.messageCategory,
+                                                    unreadSummary = state.unreadSummary,
+                                                    feed = state.messageNoticeFeed,
+                                                    listState = messageListState,
+                                                    pollingEnabled = state.preferences.unreadPollingEnabled,
+                                                    pollingIntervalMinutes = state.preferences.unreadPollingIntervalMinutes,
+                                                    topInsetExtra = topContentInset,
+                                                    bottomInsetExtra = bottomContentInset,
+                                                    requiresLogin = state.activeAccount == null,
+                                                    onSelectCategory = { cat ->
+                                                        haptics.tick()
+                                                        viewModel.selectMessageCategory(cat)
+                                                    },
+                                                    onRefresh = { viewModel.refreshMessageTab(showRefreshSpinner = true) },
+                                                    onLoadMore = viewModel::loadMoreMessages,
+                                                    onLoginClick = { viewModel.openWebLogin(WebLoginMode.ADD_ACCOUNT) },
+                                                    onTogglePolling = {
+                                                        val next = !state.preferences.unreadPollingEnabled
+                                                        haptics.toggle(next)
+                                                        viewModel.setUnreadPollingEnabled(next)
+                                                        onToggleUnreadPolling(next, state.preferences.unreadPollingIntervalMinutes)
+                                                    },
+                                                    onNoticeOpenTarget = { notice ->
+                                                        val target = notice.targetStatus
+                                                        val targetMid = notice.targetMid
+                                                        when {
+                                                            target != null -> viewModel.openStatusDetail(
+                                                                status = target,
+                                                                anchorCommentId = notice.anchorCommentId,
+                                                                replaceRoot = true,
+                                                            )
+                                                            !targetMid.isNullOrBlank() -> viewModel.openStatusByMid(
+                                                                mid = targetMid,
+                                                                anchorCommentId = notice.anchorCommentId,
+                                                            )
+                                                            else -> onOpenUserProfile(notice.user.uid, notice.user.screenName, notice.user)
+                                                        }
+                                                    },
+                                                    onReplyNotice = { notice ->
+                                                        val target = notice.targetStatus
+                                                        val targetMid = notice.targetMid
+                                                        if (target != null) {
+                                                            val seedComment = notice.anchorCommentId?.let { cid ->
+                                                                WeiboComment(
+                                                                    id = cid,
+                                                                    mid = cid,
+                                                                    textPlain = notice.textPlain,
+                                                                    user = notice.user,
+                                                                )
+                                                            }
+                                                            onOpenCommentComposer(target, seedComment, "")
+                                                        } else if (!targetMid.isNullOrBlank()) {
+                                                            viewModel.openStatusByMid(targetMid, notice.anchorCommentId)
+                                                        }
+                                                    },
+                                                    onToggleFollowNoticeUser = viewModel::toggleFollowFromNotice,
+                                                    onUserClick = { u -> onOpenUserProfile(u.uid, u.screenName, u) },
+                                                    onMentionClick = { nick -> onOpenUserProfile(null, nick, null) },
+                                                    onTopicClick = { topic -> onOpenSearch("#$topic#") },
+                                                    onLinkClick = onOpenLink,
+                                                    onMediaClick = { items, idx -> viewModel.openMedia(items, idx) },
                                                 )
-                                                else -> onOpenUserProfile(notice.user.uid, notice.user.screenName, notice.user)
                                             }
-                                        },
-                                        onReplyNotice = { notice ->
-                                            val target = notice.targetStatus
-                                            val targetMid = notice.targetMid
-                                            if (target != null) {
-                                                val seedComment = notice.anchorCommentId?.let { cid ->
-                                                    WeiboComment(
-                                                        id = cid,
-                                                        mid = cid,
-                                                        textPlain = notice.textPlain,
-                                                        user = notice.user,
-                                                    )
-                                                }
-                                                onOpenCommentComposer(target, seedComment, "")
-                                            } else if (!targetMid.isNullOrBlank()) {
-                                                viewModel.openStatusByMid(targetMid, notice.anchorCommentId)
-                                            }
-                                        },
-                                        onToggleFollowNoticeUser = viewModel::toggleFollowFromNotice,
-                                        onUserClick = { u -> onOpenUserProfile(u.uid, u.screenName, u) },
-                                        onMentionClick = { nick -> onOpenUserProfile(null, nick, null) },
-                                        onTopicClick = { topic -> onOpenSearch("#$topic#") },
-                                        onLinkClick = onOpenLink,
-                                        onMediaClick = { items, idx -> viewModel.openMedia(items, idx) },
-                                    )
+                                        }
+                                    }
 
                                     BottomDockTab.MINE -> MineTabContent(
                                         activeAccount = state.activeAccount,
@@ -734,6 +795,11 @@ fun HomeScreen(
                             MinimalHomeTopBar(
                                 activeDockTab = activeDockTab,
                                 isHotSelected = state.selectedTab == HomeTab.HOT,
+                                notificationSubTab = dmState.selectedSubTab,
+                                hasUnreadNotice = state.unreadSummary.totalInteractCount > 0,
+                                hasUnreadDm = state.unreadSummary.totalDmCount > 0 ||
+                                    dmState.dmList.conversations.any { it.unreadCount > 0 } ||
+                                    dmState.dmList.strangerFolderUnread > 0,
                                 currentGroup = state.currentGroup,
                                 isOnline = state.isOnline,
                                 onSelectFollowing = {
@@ -757,6 +823,18 @@ fun HomeScreen(
                                         val ls = listStateFor(HomeTab.HOT)
                                         viewModel.selectTab(HomeTab.HOT, ls.firstVisibleItemIndex, ls.firstVisibleItemScrollOffset)
                                     }
+                                },
+                                onSelectNoticeSubTab = {
+                                    haptics.tick()
+                                    viewModel.selectNotificationSubTab(NotificationSubTab.NOTICES)
+                                },
+                                onSelectDmSubTab = {
+                                    haptics.tick()
+                                    viewModel.selectNotificationSubTab(NotificationSubTab.DIRECT_MESSAGES)
+                                },
+                                onStartDirectMessageClick = {
+                                    haptics.tick()
+                                    viewModel.openStartChatSheet()
                                 },
                                 onDoubleTap = viewModel::onTopBarDoubleTap,
                                 onSearchClick = { onOpenSearch("") },
@@ -806,11 +884,17 @@ fun HomeScreen(
                                 .zIndex(26f),
                         ) {
                             GroupFilterPopover(
-                                groups = state.groups,
+                                groups = state.visibleGroups,
                                 currentGroup = state.currentGroup,
+                                backdropLayer = backdropLayer,
+                                stageRootOffset = stageRootOffset,
                                 onSelectGroup = { group ->
                                     groupPopoverOpen = false
                                     viewModel.selectGroup(group)
+                                },
+                                onEditGroups = {
+                                    groupPopoverOpen = false
+                                    onOpenGroupManager()
                                 },
                             )
                         }
@@ -835,7 +919,10 @@ fun HomeScreen(
 
                             // Floating bottom-right + / Compose CTA button (matches original position!)
                             AnimatedVisibility(
-                                visible = barsShown && !mineTabSelected,
+                                visible = barsShown &&
+                                    !mineTabSelected &&
+                                    !(activeDockTab == BottomDockTab.NOTIFICATIONS &&
+                                        dmState.selectedSubTab == NotificationSubTab.DIRECT_MESSAGES),
                                 enter = slideInVertically(
                                     initialOffsetY = { it / 2 },
                                     animationSpec = tween(320, easing = FolioEaseOut),
@@ -874,7 +961,7 @@ fun HomeScreen(
                                 FloatingBottomDock(
                                     selectedTab = activeDockTab,
                                     pagePosition = (homePagerState.currentPage + homePagerState.currentPageOffsetFraction).coerceIn(0f, 2f),
-                                    unreadCount = state.unreadSummary.totalInteractCount,
+                                    unreadCount = state.unreadSummary.totalAllCount,
                                     backdropLayer = backdropLayer,
                                     stageRootOffset = stageRootOffset,
                                     onSelectTab = ::selectDockTab,
@@ -1057,11 +1144,34 @@ fun HomeScreen(
             )
         }
 
+        if (dmState.showStartChatSheet) {
+            StartDirectMessageSheet(
+                state = dmState.startChatState,
+                onQueryChange = viewModel::updateStartChatQuery,
+                onSearchRemote = viewModel::searchUsersForStartChat,
+                onSelectUser = { user ->
+                    viewModel.closeStartChatSheet()
+                    onOpenDirectMessage(user, false)
+                },
+                onDismiss = viewModel::closeStartChatSheet,
+            )
+        }
+
         if (state.showGroupPicker) {
             GroupPickerSheet(
-                groups = state.groups,
+                groups = state.visibleGroups,
                 currentGroup = state.currentGroup,
-                onSelectGroup = viewModel::selectGroup,
+                onSelectGroup = { group ->
+                    viewModel.selectGroup(group)
+                    if (mineTabSelected || state.selectedTab != HomeTab.WEIBO) {
+                        selectDockTab(BottomDockTab.FEED)
+                        viewModel.selectTabIndex(HomeTab.WEIBO.index)
+                    }
+                },
+                onEditGroups = {
+                    viewModel.setGroupPickerVisible(false)
+                    onOpenGroupManager()
+                },
                 onDismiss = { viewModel.setGroupPickerVisible(false) },
             )
         }
@@ -1205,10 +1315,16 @@ fun HomeScreen(
 private fun MinimalHomeTopBar(
     activeDockTab: BottomDockTab,
     isHotSelected: Boolean,
+    notificationSubTab: NotificationSubTab,
+    hasUnreadNotice: Boolean,
+    hasUnreadDm: Boolean,
     currentGroup: TimelineGroup,
     isOnline: Boolean,
     onSelectFollowing: () -> Unit,
     onSelectHot: () -> Unit,
+    onSelectNoticeSubTab: () -> Unit,
+    onSelectDmSubTab: () -> Unit,
+    onStartDirectMessageClick: () -> Unit,
     onDoubleTap: () -> Unit,
     onSearchClick: () -> Unit,
 ) {
@@ -1329,27 +1445,106 @@ private fun MinimalHomeTopBar(
                 }
 
                 BottomDockTab.NOTIFICATIONS -> {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "通知",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = tokens.inkPrimary,
-                        )
-                        if (!isOnline) {
-                            Text(
-                                text = "离线",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = tokens.accent,
+                    var noticeCenterX by remember { mutableFloatStateOf(0f) }
+                    var dmCenterX by remember { mutableFloatStateOf(0f) }
+                    val isDm = notificationSubTab == NotificationSubTab.DIRECT_MESSAGES
+                    val targetDotX = if (isDm) dmCenterX else noticeCenterX
+                    val animatedDotX by animateFloatAsState(
+                        targetValue = targetDotX,
+                        animationSpec = tween(340, easing = FolioEaseOut),
+                        label = "notifSegmentDotX",
+                    )
+
+                    Box(modifier = Modifier.weight(1f, fill = false)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(24.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier.onGloballyPositioned { coords ->
+                                    noticeCenterX = coords.positionInParent().x + coords.size.width / 2f
+                                },
+                            ) {
+                                Text(
+                                    text = "通知",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = if (!isDm) tokens.inkPrimary else tokens.inkSecondary,
+                                    modifier = Modifier
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = onSelectNoticeSubTab,
+                                        )
+                                        .padding(top = 4.dp, bottom = 10.dp),
+                                )
+                                if (isDm && hasUnreadNotice) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = 6.dp, y = 4.dp)
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(tokens.semanticRed),
+                                    )
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier.onGloballyPositioned { coords ->
+                                    dmCenterX = coords.positionInParent().x + coords.size.width / 2f
+                                },
+                            ) {
+                                Text(
+                                    text = "私聊",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = if (isDm) tokens.inkPrimary else tokens.inkSecondary,
+                                    modifier = Modifier
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = onSelectDmSubTab,
+                                        )
+                                        .padding(top = 4.dp, bottom = 10.dp),
+                                )
+                                if (!isDm && hasUnreadDm) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = 6.dp, y = 4.dp)
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(tokens.semanticRed),
+                                    )
+                                }
+                            }
+
+                            if (!isOnline) {
+                                Text(
+                                    text = "离线",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.accent,
+                                    modifier = Modifier.padding(bottom = 6.dp),
+                                )
+                            }
+                        }
+
+                        if (animatedDotX > 0f) {
+                            val dotOffsetDp = with(density) { animatedDotX.toDp() - 2.dp }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .offset(x = dotOffsetDp, y = (-2).dp)
+                                    .size(4.dp)
+                                    .clip(CircleShape)
+                                    .background(tokens.accent),
                             )
                         }
                     }
+
                     FolioCircleIconButton(
-                        icon = Icons.Rounded.Search,
-                        contentDescription = "搜索微博",
-                        onClick = onSearchClick,
+                        icon = if (isDm) Icons.Outlined.AddComment else Icons.Rounded.Search,
+                        contentDescription = if (isDm) "发起私聊" else "搜索微博",
+                        onClick = if (isDm) onStartDirectMessageClick else onSearchClick,
                         size = 38.dp,
                         iconSize = 19.dp,
                         containerColor = tokens.searchBlue,
@@ -1375,59 +1570,129 @@ private fun MinimalHomeTopBar(
 
 /**
  * Anchored Frosted Group Popover (`UI_DESIGN_SYSTEM.md` §4.1):
- * 196dp wide, 16dp radius, glass popover surface, 6dp red dot on selected item.
+ * 212dp wide, 16dp radius, real-time frosted backdrop blur, scrollable groups + fixed "编辑分组" action.
  */
 @Composable
 private fun GroupFilterPopover(
     groups: List<TimelineGroup>,
     currentGroup: TimelineGroup,
+    backdropLayer: GraphicsLayer,
+    stageRootOffset: Offset,
     onSelectGroup: (TimelineGroup) -> Unit,
+    onEditGroups: () -> Unit,
 ) {
     val tokens = FolioDesign.tokens
-    Column(
+    val haptics = rememberFolioHaptics()
+    var popoverRootOffset by remember { mutableStateOf(Offset.Zero) }
+    val consumeResidualScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset = available
+
+            override suspend fun onPostFling(
+                consumed: Velocity,
+                available: Velocity,
+            ): Velocity = available
+        }
+    }
+
+    Box(
         modifier = Modifier
-            .width(196.dp)
-            .shadow(
-                elevation = 14.dp,
-                shape = RoundedCornerShape(16.dp),
-                ambientColor = Color.Black.copy(alpha = if (tokens.isDark) 0.55f else 0.10f),
-                spotColor = Color.Black.copy(alpha = if (tokens.isDark) 0.70f else 0.14f),
-            )
-            .clip(RoundedCornerShape(16.dp))
-            .background(tokens.glassPopover)
-            .border(0.75.dp, tokens.glassBorder, RoundedCornerShape(16.dp))
-            .padding(6.dp),
+            .width(212.dp)
+            .onGloballyPositioned { coords -> popoverRootOffset = coords.positionInRoot() }
+            .nestedScroll(consumeResidualScroll)
+            .folioFrostedSurfaceShadow(cornerRadius = 16.dp),
     ) {
-        groups.take(10).forEach { group ->
-            val selected = group.gid == currentGroup.gid
+        FolioFrostedSurfaceBackdrop(
+            backdropLayer = backdropLayer,
+            backdropOffset = popoverRootOffset - stageRootOffset,
+            cornerRadius = 16.dp,
+            blurRadius = 24.dp,
+            modifier = Modifier.matchParentSize(),
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .padding(6.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 312.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                groups.forEach { group ->
+                    val selected = group.gid == currentGroup.gid
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(11.dp))
+                            .clickable {
+                                haptics.tick()
+                                onSelectGroup(group)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = group.title,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = tokens.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (selected) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(tokens.accent),
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(
+                thickness = 0.75.dp,
+                color = tokens.hairline,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(11.dp))
-                    .clickable { onSelectGroup(group) }
-                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                    .clickable {
+                        haptics.tick()
+                        onEditGroups()
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = group.title,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
-                    color = tokens.inkPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = null,
+                    tint = tokens.searchBlue,
+                    modifier = Modifier.size(16.dp),
                 )
-                if (selected) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(tokens.accent),
-                    )
-                }
+                Text(
+                    text = "编辑分组",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                    color = tokens.searchBlue,
+                    maxLines = 1,
+                )
             }
         }
     }

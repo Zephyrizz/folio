@@ -124,6 +124,7 @@ fun SettingsScreen(
     onShowFastRepostChange: (Boolean) -> Unit,
     onHomeBackChange: (Boolean) -> Unit,
     onUnreadPollingChange: (Boolean) -> Unit,
+    onDmUnreadPollingChange: (Boolean) -> Unit = {},
     onUnreadIntervalChange: (Int) -> Unit,
     onRecordHistoryChange: (Boolean) -> Unit,
     onClearBrowseHistory: () -> Unit,
@@ -732,6 +733,17 @@ fun SettingsScreen(
                         )
 
                         if (preferences.unreadPollingEnabled) {
+                            FolioGroupedRow(
+                                title = "包含私聊未读提醒",
+                                subtitle = "同步检测新私信并通过通知栏提醒",
+                                showChevron = false,
+                                trailingContent = {
+                                    FolioSwitch(
+                                        checked = preferences.dmUnreadPollingEnabled,
+                                        onCheckedChange = onDmUnreadPollingChange,
+                                    )
+                                },
+                            )
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()

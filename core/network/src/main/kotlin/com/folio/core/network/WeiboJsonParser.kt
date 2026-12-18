@@ -438,6 +438,10 @@ object WeiboJsonParser {
         )
     }
 
+    private val systemGroupTitles = setOf(
+        "全部关注", "最新微博", "未读微博", "特别关注", "好友圈", "悄悄关注", "群微博", "V+微博",
+    )
+
     fun parseGroups(root: JsonObject): List<TimelineGroup> {
         val groupsArray = root["groups"] as? JsonArray ?: return listOf(
             TimelineGroup.DEFAULT_ALL,
@@ -446,31 +450,93 @@ object WeiboJsonParser {
         val parsed = mutableListOf<TimelineGroup>()
         val seenIds = hashSetOf<String>()
 
-        fun addGroup(gid: String?, title: String?, typeHint: String? = null) {
+        fun isExcludedSectionOrItem(
+            sectionTitle: String,
+            cleanTitle: String,
+            gid: String?,
+            containerId: String?,
+        ): Boolean {
+            if (sectionTitle.contains("热门") || sectionTitle.contains("推荐") ||
+                sectionTitle.contains("发现") || sectionTitle.contains("榜单") ||
+                sectionTitle.contains("订阅")
+            ) {
+                return true
+            }
+            if (cleanTitle.contains("订阅")) {
+                return true
+            }
+            if (gid?.startsWith("102803") == true || containerId?.startsWith("102803") == true) {
+                return true
+            }
+            return false
+        }
+
+        fun addGroup(
+            gid: String?,
+            title: String?,
+            typeHint: String? = null,
+            isSystemHint: Boolean = false,
+            sectionTitle: String = "",
+            containerId: String? = null,
+        ) {
             val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: return
             val cleanId = gid?.trim()?.takeIf { it.isNotEmpty() } ?: cleanTitle
+            if (isExcludedSectionOrItem(sectionTitle, cleanTitle, cleanId, containerId)) return
             if (!seenIds.add(cleanId)) return
             val groupType = when {
                 cleanTitle.contains("全部关注") || typeHint == "all" -> TimelineGroupType.ALL_FRIENDS
                 cleanTitle.contains("未读") || cleanTitle.contains("最新") -> TimelineGroupType.UNREAD
                 else -> TimelineGroupType.CUSTOM
             }
-            parsed += TimelineGroup(gid = cleanId, title = cleanTitle, type = groupType)
+            val isSystem = groupType != TimelineGroupType.CUSTOM ||
+                isSystemHint ||
+                sectionTitle.contains("默认") ||
+                sectionTitle.contains("系统") ||
+                cleanTitle in systemGroupTitles
+            parsed += TimelineGroup(
+                gid = cleanId,
+                title = cleanTitle,
+                type = groupType,
+                isHidden = false,
+                isSystem = isSystem,
+                sortOrder = parsed.size,
+            )
         }
 
         groupsArray.forEach { el ->
             val obj = el as? JsonObject ?: return@forEach
+            val sectionTitle = obj.str("title").orEmpty()
             val subGroups = obj["group"] as? JsonArray
             if (subGroups != null && subGroups.isNotEmpty()) {
                 subGroups.forEach { sub ->
                     val subObj = sub as? JsonObject ?: return@forEach
-                    val gid = subObj.str("gid") ?: subObj.str("containerid") ?: subObj.str("uid")
-                    val title = subObj.str("title")
-                    addGroup(gid, title)
+                    val containerId = subObj.str("containerid")
+                    val gid = subObj.str("gid") ?: subObj.str("list_id") ?: containerId ?: subObj.str("uid")
+                    val title = subObj.str("title") ?: subObj.str("name")
+                    val isSys = subObj["sysgroup"]?.jsonPrimitive?.intOrNull == 1 ||
+                        subObj.str("type").equals("sys", ignoreCase = true)
+                    addGroup(
+                        gid = gid,
+                        title = title,
+                        typeHint = subObj.str("type"),
+                        isSystemHint = isSys,
+                        sectionTitle = sectionTitle,
+                        containerId = containerId,
+                    )
                 }
             } else {
-                val gid = obj.str("gid") ?: obj.str("containerid") ?: obj.str("id")
-                addGroup(gid, obj.str("title"))
+                val containerId = obj.str("containerid")
+                val gid = obj.str("gid") ?: obj.str("list_id") ?: containerId ?: obj.str("id")
+                val isSys = obj["sysgroup"]?.jsonPrimitive?.intOrNull == 1 ||
+                    obj.str("type").equals("sys", ignoreCase = true)
+                addGroup(
+                    gid = gid,
+                    title = obj.str("title") ?: obj.str("name"),
+                    typeHint = obj.str("type"),
+                    isSystemHint = isSys,
+                    sectionTitle = "",
+                    containerId = containerId,
+                )
             }
         }
 
@@ -480,7 +546,65 @@ object WeiboJsonParser {
         if (parsed.none { it.type == TimelineGroupType.UNREAD }) {
             parsed.add(1.coerceAtMost(parsed.size), TimelineGroup.DEFAULT_UNREAD)
         }
+        return parsed.mapIndexed { idx, g -> g.copy(sortOrder = idx) }
+    }
+
+    fun parseCreatedGroup(root: JsonObject, fallbackName: String): TimelineGroup? {
+        val dataObj = root["data"] as? JsonObject
+        val candidate = dataObj ?: root
+        val gid = candidate.str("idstr")
+            ?: candidate.str("gid")
+            ?: candidate.str("list_id")
+            ?: candidate.str("id_str")
+            ?: candidate.str("id")
+            ?: root.str("idstr")
+            ?: root.str("gid")
+            ?: root.str("list_id")
+            ?: return null
+        val name = candidate.str("name")
+            ?: candidate.str("title")
+            ?: candidate.str("list_name")
+            ?: fallbackName.trim()
+        return TimelineGroup(
+            gid = gid,
+            title = name.ifBlank { fallbackName.trim() },
+            type = TimelineGroupType.CUSTOM,
+            isHidden = false,
+            isSystem = false,
+        )
+    }
+
+    fun parseProfileCustomGroups(root: JsonObject): List<TimelineGroup> {
+        val dataObj = root["data"] as? JsonObject ?: return emptyList()
+        val lists = dataObj["lists"] as? JsonArray ?: return emptyList()
+        val parsed = mutableListOf<TimelineGroup>()
+        val seenIds = hashSetOf<String>()
+        lists.forEach { el ->
+            val obj = el as? JsonObject ?: return@forEach
+            val gid = obj.str("idstr") ?: obj.str("gid") ?: obj.str("list_id") ?: obj.str("id") ?: return@forEach
+            val name = obj.str("name") ?: obj.str("title") ?: return@forEach
+            val mode = obj.str("mode").orEmpty()
+            if (gid == "0" || mode.equals("system", ignoreCase = true) || name.contains("订阅")) return@forEach
+            if (!seenIds.add(gid)) return@forEach
+            parsed += TimelineGroup(
+                gid = gid,
+                title = name,
+                type = TimelineGroupType.CUSTOM,
+                isHidden = false,
+                isSystem = false,
+                sortOrder = parsed.size,
+            )
+        }
         return parsed
+    }
+
+    fun parseUserGroupIds(root: JsonObject): List<String> {
+        val dataArr = root["data"] as? JsonArray ?: return emptyList()
+        return dataArr.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val gid = obj.str("idstr") ?: obj.str("list_id") ?: obj.str("gid") ?: obj.str("id")
+            gid?.trim()?.takeIf { it.isNotEmpty() && it != "0" }
+        }.distinct()
     }
 
     fun parseHotSearch(root: JsonObject): List<HotSearchItem> {
@@ -1148,7 +1272,7 @@ object WeiboJsonParser {
         )
     }
 
-    private fun cleanHtmlText(raw: String): String {
+    internal fun cleanHtmlText(raw: String): String {
         if (raw.isBlank()) return ""
         WeiboEmojiRegistry.registerFromHtml(raw)
         return raw
@@ -1165,7 +1289,7 @@ object WeiboJsonParser {
             .trim()
     }
 
-    private fun ensureHttps(url: String): String {
+    internal fun ensureHttps(url: String): String {
         val trimmed = url.trim()
         return when {
             trimmed.startsWith("//") -> "https:$trimmed"
@@ -2834,11 +2958,30 @@ object WeiboJsonParser {
         )
     }
 
+    fun formatAlbumMonthFromEpoch(epochMs: Long): String? =
+        WeiboTimeFormatter.formatYearMonth(epochMs)
+
+    private fun formatAlbumMonthLabel(year: String?, month: String?): String? {
+        val y = year?.trim().orEmpty()
+        val m = month?.trim()?.trimStart('0').orEmpty()
+        if (y.isBlank() || m.isBlank()) return null
+        return "${y}年${m}月"
+    }
+
     fun parseUserImageWall(root: JsonObject): UserAlbumPage {
         val dataObj = root["data"] as? JsonObject
         val arr = (dataObj?.get("list") as? JsonArray) ?: (root["list"] as? JsonArray)
+        var currentMonthLabel: String? = null
         val items = arr?.mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
+            formatAlbumMonthLabel(
+                year = obj.nonBlankStr("timeline_year"),
+                month = obj.nonBlankStr("timeline_month"),
+            )?.let { currentMonthLabel = it }
+
+            val sourceMid = obj.nonBlankStr("mid")
+            val sourceText = obj.nonBlankStr("text")?.let(::cleanHtmlText)?.takeIf { it.isNotBlank() }
+
             val rawPid = obj.nonBlankStr("pid") ?: obj.nonBlankStr("pic_id") ?: return@mapNotNull null
             val isDirectUrl = rawPid.startsWith("http://", ignoreCase = true) ||
                 rawPid.startsWith("https://", ignoreCase = true) ||
@@ -2855,6 +2998,9 @@ object WeiboJsonParser {
                     thumbnailUrl = cleanUrl,
                     largeUrl = cleanUrl,
                     originalUrl = cleanUrl,
+                    sourceMid = sourceMid,
+                    sourceText = sourceText,
+                    timelineMonthLabel = currentMonthLabel,
                 )
             } else {
                 val ext = if (isGif) "gif" else "jpg"
@@ -2864,6 +3010,9 @@ object WeiboJsonParser {
                     thumbnailUrl = "https://wx1.sinaimg.cn/orj360/$rawPid.$ext",
                     largeUrl = "https://wx1.sinaimg.cn/large/$rawPid.$ext",
                     originalUrl = "https://wx1.sinaimg.cn/large/$rawPid.$ext",
+                    sourceMid = sourceMid,
+                    sourceText = sourceText,
+                    timelineMonthLabel = currentMonthLabel,
                 )
             }
         }?.distinctBy { it.id }.orEmpty()
@@ -2880,9 +3029,15 @@ object WeiboJsonParser {
 
     fun parseUserRelationPage(root: JsonObject, page: Int = 1): UserRelationPage {
         val dataObj = root["data"] as? JsonObject
+        val followsObj = dataObj?.get("follows") as? JsonObject
         val userObjects = mutableListOf<JsonObject>()
-        ((root["users"] as? JsonArray) ?: (dataObj?.get("users") as? JsonArray))
-            ?.forEach { (it as? JsonObject)?.let(userObjects::add) }
+        (
+            (root["users"] as? JsonArray)
+                ?: (dataObj?.get("users") as? JsonArray)
+                ?: (followsObj?.get("users") as? JsonArray)
+                ?: (dataObj?.get("members") as? JsonArray)
+                ?: (root["members"] as? JsonArray)
+            )?.forEach { (it as? JsonObject)?.let(userObjects::add) }
         val cards = (root["cards"] as? JsonArray) ?: (dataObj?.get("cards") as? JsonArray)
         fun scanCards(arr: JsonArray?) {
             arr?.forEach { el ->
@@ -2912,10 +3067,10 @@ object WeiboJsonParser {
         val total = root["total_number"]?.jsonPrimitive?.intOrNull
             ?: dataObj?.get("total_number")?.jsonPrimitive?.intOrNull
             ?: profiles.size
-        val nextCursor = root["next_cursor"]?.jsonPrimitive?.intOrNull
-            ?: dataObj?.get("next_cursor")?.jsonPrimitive?.intOrNull
+        val nextCursor = root["next_cursor"]?.jsonPrimitive?.longOrNull
+            ?: dataObj?.get("next_cursor")?.jsonPrimitive?.longOrNull
         val hasMore = profiles.isNotEmpty() && when {
-            nextCursor != null -> nextCursor > 0
+            nextCursor != null -> nextCursor > 0L
             else -> profiles.size >= 15
         }
         return UserRelationPage(

@@ -88,6 +88,13 @@ interface WeiboMobileWebApi {
     ): Response<ResponseBody>
 
     @FormUrlEncoded
+    @POST("comments/destroy")
+    suspend fun destroyComment(
+        @Field("cid") cid: String,
+        @Field("st") st: String,
+    ): Response<ResponseBody>
+
+    @FormUrlEncoded
     @POST("api/attitudes/create")
     suspend fun likeStatus(
         @Field("id") id: String,
@@ -437,6 +444,12 @@ interface WeiboWebAjaxApi {
         @Query("page") page: Int = 1,
     ): Response<ResponseBody>
 
+    @FormUrlEncoded
+    @POST("ajax/statuses/destroyComment")
+    suspend fun destroyComment(
+        @Field("cid") cid: String,
+    ): Response<ResponseBody>
+
     @GET("ajax/attitudes/toMe")
     suspend fun getAttitudesToMe(
         @Query("page") page: Int = 1,
@@ -520,8 +533,39 @@ interface WeiboWebAjaxApi {
         @Body body: RequestBody,
     ): Response<ResponseBody>
 
-    @POST("ajax/friendships/updateFriends")
-    suspend fun updateGroupMembers(
+    @GET("ajax/profile/getGroups")
+    suspend fun getProfileGroups(
+        @Query("showBilateral") showBilateral: Int = 1,
+    ): Response<ResponseBody>
+
+    @GET("ajax/profile/getGroupMembers")
+    suspend fun getGroupMembers(
+        @Query("list_id") listId: String,
+        @Query("page") page: Int = 1,
+    ): Response<ResponseBody>
+
+    @GET("ajax/profile/getGroupList")
+    suspend fun getUserGroupList(
+        @Query("uid") uid: String,
+    ): Response<ResponseBody>
+
+    @POST("ajax/profile/createGroup")
+    suspend fun createGroup(
+        @Body body: RequestBody,
+    ): Response<ResponseBody>
+
+    @POST("ajax/profile/updateGroup")
+    suspend fun updateGroup(
+        @Body body: RequestBody,
+    ): Response<ResponseBody>
+
+    @POST("ajax/profile/destroyGroup")
+    suspend fun destroyGroup(
+        @Body body: RequestBody,
+    ): Response<ResponseBody>
+
+    @POST("ajax/profile/setGroup")
+    suspend fun setUserGroup(
         @Body body: RequestBody,
     ): Response<ResponseBody>
 
@@ -554,5 +598,115 @@ interface WeiboWebAjaxApi {
         @Query("uid") uid: String,
         @Query("page") page: Int = 1,
         @Query("feature") feature: Int = 2,
+    ): Response<ResponseBody>
+}
+
+const val WEBIM_SOURCE = "209678993"
+
+interface WeiboChatApi {
+
+    @GET("webim/2/direct_messages/contacts.json")
+    suspend fun getContacts(
+        @Query("special_source") specialSource: Int = 3,
+        @Query("add_virtual_user") addVirtualUser: String = "3,4",
+        @Query("is_include_group") isIncludeGroup: Int = 0,
+        @Query("need_back") needBack: String = "0,0",
+        @Query("is_include_folder") isIncludeFolder: Int = 1,
+        @Query("count") count: Int = 50,
+        @Query("cursor") cursor: Long? = null,
+        @Query("source") source: String = WEBIM_SOURCE,
+        @Query("t") timestampMs: Long = System.currentTimeMillis(),
+    ): Response<ResponseBody>
+
+    @GET("webim/2/direct_messages/public/contacts.json")
+    suspend fun getStrangerContacts(
+        @Query("count") count: Int = 50,
+        @Query("cursor") cursor: Long = 0L,
+        @Query("filter_msg_type") filterMsgType: Int = 1,
+        @Query("source") source: String = WEBIM_SOURCE,
+        @Query("t") timestampMs: Long = System.currentTimeMillis(),
+    ): Response<ResponseBody>
+
+    @GET("webim/2/direct_messages/conversation.json")
+    suspend fun getConversation(
+        @Query("convert_emoji") convertEmoji: Int = 1,
+        @Query("count") count: Int = 20,
+        @Query("max_id") maxId: String = "0",
+        @Query("uid") uid: String,
+        @Query("is_include_group") isIncludeGroup: Int = 0,
+        @Query("from_contacts") fromContacts: Int = 1,
+        @Query("source") source: String = WEBIM_SOURCE,
+        @Query("t") timestampMs: Long = System.currentTimeMillis(),
+    ): Response<ResponseBody>
+
+    @GET("webim/2/direct_messages/public/conversation.json")
+    suspend fun getStrangerConversation(
+        @Query("convert_emoji") convertEmoji: Int = 1,
+        @Query("count") count: Int = 20,
+        @Query("max_id") maxId: String = "0",
+        @Query("uid") uid: String,
+        @Query("is_include_group") isIncludeGroup: Int = 0,
+        @Query("from_contacts") fromContacts: Int = 1,
+        @Query("source") source: String = WEBIM_SOURCE,
+        @Query("t") timestampMs: Long = System.currentTimeMillis(),
+    ): Response<ResponseBody>
+
+    @FormUrlEncoded
+    @POST("webim/2/direct_messages/new.json")
+    suspend fun sendDirectMessage(
+        @Field("uid") uid: String,
+        @Field("text") text: String,
+        @Field("fids") fids: String? = null,
+        @Field("media_type") mediaType: Int? = null,
+        @Field("extensions") extensions: String? = null,
+        @Field("is_encoded") isEncoded: Int = 0,
+        @Field("decodetime") decodeTime: Int = 1,
+        @Field("source") source: String = WEBIM_SOURCE,
+    ): Response<ResponseBody>
+
+    @Multipart
+    @POST("webim/uploadx.json")
+    suspend fun uploadImage(
+        @Query("source") source: String = WEBIM_SOURCE,
+        @Query("uid") uid: String,
+        @Part file: okhttp3.MultipartBody.Part,
+    ): Response<ResponseBody>
+
+    @FormUrlEncoded
+    @POST("webim/2/direct_messages/set_unread_count.json")
+    suspend fun markConversationRead(
+        @Field("is_include_group") isIncludeGroup: Int = 0,
+        @Field("type") type: Int = 2,
+        @Field("uid") uid: String,
+        @Field("source") source: String = WEBIM_SOURCE,
+    ): Response<ResponseBody>
+
+    @FormUrlEncoded
+    @POST("webim/2/direct_messages/public/set_unread_count.json")
+    suspend fun markStrangerConversationRead(
+        @Field("is_include_group") isIncludeGroup: Int = 0,
+        @Field("type") type: Int = 2,
+        @Field("uid") uid: String,
+        @Field("source") source: String = WEBIM_SOURCE,
+    ): Response<ResponseBody>
+
+    @FormUrlEncoded
+    @POST("webim/2/direct_messages/public/reset_unread_count.json")
+    suspend fun resetStrangerUnread(
+        @Field("source") source: String = WEBIM_SOURCE,
+    ): Response<ResponseBody>
+}
+
+interface WeiboRemindApi {
+
+    @GET("2/remind/push_count.json")
+    suspend fun getPushCount(
+        @Query("source") source: String = WEBIM_SOURCE,
+        @Query("with_dm_group") withDmGroup: Boolean = true,
+        @Query("with_chat_group") withChatGroup: Boolean = false,
+        @Query("with_dm_unread") withDmUnread: Int = 1,
+        @Query("with_settings") withSettings: Int = 0,
+        @Query("sign_val") signVal: String = "newChat",
+        @Query("t") timestampMs: Long = System.currentTimeMillis(),
     ): Response<ResponseBody>
 }

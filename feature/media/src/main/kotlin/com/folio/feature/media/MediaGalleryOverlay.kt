@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadForOffline
@@ -50,6 +51,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -63,6 +65,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,6 +82,7 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
@@ -111,6 +115,8 @@ fun MediaGalleryOverlay(
     imageQualityTier: Int = 1,
     okHttpClient: OkHttpClient,
     onOpenVideo: (WeiboMediaItem) -> Unit,
+    onResolveStatusCaption: (suspend (mid: String) -> String?)? = null,
+    onOpenSourceStatus: ((mid: String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     if (items.isEmpty()) {
@@ -137,6 +143,24 @@ fun MediaGalleryOverlay(
 
     val currentItem = items.getOrElse(pagerState.currentPage) { items.first() }
     val backdropAlpha = (1f - dismissProgress * 0.85f).coerceIn(0.15f, 1f)
+    val resolvedCaptions = remember { mutableStateMapOf<String, String>() }
+    val activeSourceMid = currentItem.sourceMid?.takeIf { it.isNotBlank() }
+
+    LaunchedEffect(activeSourceMid, currentItem.sourceText) {
+        val mid = activeSourceMid ?: return@LaunchedEffect
+        if (currentItem.sourceText.isNullOrBlank() &&
+            !resolvedCaptions.containsKey(mid) &&
+            onResolveStatusCaption != null
+        ) {
+            val fetched = runCatching { onResolveStatusCaption(mid) }.getOrNull()?.trim().orEmpty()
+            resolvedCaptions[mid] = fetched
+        }
+    }
+
+    val activeCaption = (
+        currentItem.sourceText?.takeIf { it.isNotBlank() }
+            ?: activeSourceMid?.let { resolvedCaptions[it] }
+        )?.trim().orEmpty()
 
     Box(
         modifier = Modifier
@@ -357,12 +381,63 @@ fun MediaGalleryOverlay(
             )
         }
 
+        val hasBottomCaption = activeSourceMid != null && activeCaption.isNotBlank()
+
+        AnimatedVisibility(
+            visible = showChrome && dismissProgress < 0.05f && hasBottomCaption,
+            enter = fadeIn(androidx.compose.animation.core.tween(200, easing = FolioEaseOut)),
+            exit = fadeOut(androidx.compose.animation.core.tween(180, easing = FolioEaseOut)),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xD90B0B0E))
+                    .clickable(enabled = activeSourceMid != null && onOpenSourceStatus != null) {
+                        activeSourceMid?.let { mid ->
+                            onDismiss()
+                            onOpenSourceStatus?.invoke(mid)
+                        }
+                    }
+                    .navigationBarsPadding(),
+            ) {
+                HorizontalDivider(
+                    thickness = 0.75.dp,
+                    color = Color.White.copy(alpha = 0.12f),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = activeCaption,
+                        color = Color.White.copy(alpha = 0.94f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (onOpenSourceStatus != null) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "查看原微博",
+                            tint = Color.White.copy(alpha = 0.72f),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
+
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(16.dp),
+                .padding(start = 16.dp, end = 16.dp, bottom = if (hasBottomCaption) 68.dp else 16.dp),
         )
 
         // Long-press / More iOS-style grouped Action Sheet (`UI_DESIGN_SPEC.md` §6.7)

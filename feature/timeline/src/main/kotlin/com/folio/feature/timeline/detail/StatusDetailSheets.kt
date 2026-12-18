@@ -877,8 +877,10 @@ fun CommentComposerSheet(
 @Composable
 fun CommentActionSheet(
     comment: WeiboComment,
+    canDelete: Boolean = false,
     onCopyComment: () -> Unit,
     onRepostComment: () -> Unit,
+    onDeleteComment: () -> Unit = {},
     onReportComment: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -927,6 +929,18 @@ fun CommentActionSheet(
                         onRepostComment()
                     },
                 )
+                if (canDelete) {
+                    FolioGroupedRow(
+                        title = "删除评论",
+                        leadingIcon = Icons.Rounded.DeleteOutline,
+                        destructive = true,
+                        showChevron = false,
+                        onClick = {
+                            onDismiss()
+                            onDeleteComment()
+                        },
+                    )
+                }
                 FolioGroupedRow(
                     title = "投诉",
                     leadingIcon = Icons.Rounded.Flag,

@@ -57,6 +57,9 @@ data class WeiboMediaItem(
     val durationText: String? = null,
     val width: Int = 0,
     val height: Int = 0,
+    val sourceMid: String? = null,
+    val sourceText: String? = null,
+    val timelineMonthLabel: String? = null,
 ) {
     val isUltraLong: Boolean
         get() = width > 0 && height > 0 && (height.toFloat() / width.toFloat() >= 2.2f || height >= 3200)
@@ -133,10 +136,36 @@ data class TimelineGroup(
     val gid: String,
     val title: String,
     val type: TimelineGroupType = TimelineGroupType.CUSTOM,
+    val isHidden: Boolean = false,
+    val isSystem: Boolean = type != TimelineGroupType.CUSTOM,
+    val sortOrder: Int = 0,
 ) {
+    val canHide: Boolean
+        get() = type != TimelineGroupType.ALL_FRIENDS
+
+    val canRenameOrDelete: Boolean
+        get() = type == TimelineGroupType.CUSTOM && !isSystem
+
+    val canManageMembers: Boolean
+        get() = type == TimelineGroupType.CUSTOM && !isSystem
+
     companion object {
-        val DEFAULT_ALL = TimelineGroup(gid = "all_friends", title = "全部关注", type = TimelineGroupType.ALL_FRIENDS)
-        val DEFAULT_UNREAD = TimelineGroup(gid = "unread_friends", title = "未读微博", type = TimelineGroupType.UNREAD)
+        val DEFAULT_ALL = TimelineGroup(
+            gid = "all_friends",
+            title = "全部关注",
+            type = TimelineGroupType.ALL_FRIENDS,
+            isHidden = false,
+            isSystem = true,
+            sortOrder = 0,
+        )
+        val DEFAULT_UNREAD = TimelineGroup(
+            gid = "unread_friends",
+            title = "未读微博",
+            type = TimelineGroupType.UNREAD,
+            isHidden = false,
+            isSystem = true,
+            sortOrder = 1,
+        )
     }
 }
 
@@ -324,9 +353,17 @@ data class UnreadCountSummary(
     val cmt: Int = 0,
     val attitude: Int = 0,
     val follower: Int = 0,
+    val dm: Int = 0,
+    val dmPublic: Int = 0,
 ) {
     val totalInteractCount: Int
         get() = (mentionStatus + mentionCmt + cmt + attitude + follower).coerceAtLeast(0)
+
+    val totalDmCount: Int
+        get() = (dm + dmPublic).coerceAtLeast(0)
+
+    val totalAllCount: Int
+        get() = totalInteractCount + totalDmCount
 
     fun countFor(category: MessageCategory): Int = when (category) {
         MessageCategory.AT_STATUS -> mentionStatus
@@ -338,6 +375,9 @@ data class UnreadCountSummary(
     }
 
     fun fingerprint(): String = "$mentionStatus:$mentionCmt:$cmt:$attitude:$follower"
+
+    fun fingerprint(includeDm: Boolean): String =
+        if (includeDm && totalDmCount > 0) "${fingerprint()}:$dm:$dmPublic" else fingerprint()
 }
 
 enum class ProfileStatusFilter(val label: String, val weiboFeature: Int) {

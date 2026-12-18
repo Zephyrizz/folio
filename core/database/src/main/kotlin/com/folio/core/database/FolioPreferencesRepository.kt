@@ -102,12 +102,14 @@ data class FolioUserPreferences(
     val showDrawerFromLeft: Boolean = true,
     val lastSelectedTab: Int = 0,
     val selectedGroupId: String = "all_friends",
+    val selectedGroupByAccount: Map<String, String> = emptyMap(),
     val recordBrowseHistory: Boolean = true,
     val detailSwipeTabsEnabled: Boolean = true,
     val showFastRepost: Boolean = false,
     val galleryImageQuality: ImageViewQuality = ImageViewQuality.HIGH,
     val defaultPublishTail: String = "",
     val unreadPollingEnabled: Boolean = true,
+    val dmUnreadPollingEnabled: Boolean = true,
     val unreadPollingIntervalMinutes: Int = 30,
     val recordSearchHistory: Boolean = true,
     val showHotSearchInSearch: Boolean = true,
@@ -120,6 +122,15 @@ data class FolioUserPreferences(
     val autoCheckUpdatesEnabled: Boolean = true,
     val lastUpdateCheckAtMillis: Long = 0L,
 ) {
+    /** Returns the remembered group ID for [accountUid], falling back to global [selectedGroupId]. */
+    fun selectedGroupForAccount(accountUid: String?): String {
+        val uid = accountUid?.trim().orEmpty()
+        if (uid.isNotEmpty()) {
+            selectedGroupByAccount[uid]?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return selectedGroupId
+    }
+
     companion object {
         fun defaultMineMenuItems(): List<MineMenuItemConfig> = listOf(
             MineMenuItemConfig("profile", "我的主页", group = 1, enabled = true),
@@ -215,6 +226,9 @@ class FolioPreferencesRepository(
         val searchHistory = prefs[KEY_SEARCH_HISTORY_JSON]
             ?.let { raw -> runCatching { json.decodeFromString<List<String>>(raw) }.getOrNull() }
             .orEmpty()
+        val selectedGroupByAccount = prefs[KEY_SELECTED_GROUP_BY_ACCOUNT_JSON]
+            ?.let { raw -> runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull() }
+            .orEmpty()
 
         FolioUserPreferences(
             themeMode = themeMode,
@@ -235,12 +249,14 @@ class FolioPreferencesRepository(
             showDrawerFromLeft = prefs[KEY_SHOW_DRAWER_LEFT] ?: true,
             lastSelectedTab = (prefs[KEY_LAST_TAB] ?: 0).coerceIn(0, 2),
             selectedGroupId = prefs[KEY_SELECTED_GROUP] ?: "all_friends",
+            selectedGroupByAccount = selectedGroupByAccount,
             recordBrowseHistory = prefs[KEY_RECORD_BROWSE_HISTORY] ?: true,
             detailSwipeTabsEnabled = prefs[KEY_DETAIL_SWIPE_TABS] ?: true,
             showFastRepost = prefs[KEY_SHOW_FAST_REPOST] ?: false,
             galleryImageQuality = galleryImageQuality,
             defaultPublishTail = prefs[KEY_DEFAULT_PUBLISH_TAIL] ?: "",
             unreadPollingEnabled = prefs[KEY_UNREAD_POLLING_ENABLED] ?: true,
+            dmUnreadPollingEnabled = prefs[KEY_DM_UNREAD_POLLING_ENABLED] ?: true,
             unreadPollingIntervalMinutes = (prefs[KEY_UNREAD_POLLING_INTERVAL] ?: 30).coerceIn(15, 60),
             recordSearchHistory = prefs[KEY_RECORD_SEARCH_HISTORY] ?: true,
             showHotSearchInSearch = prefs[KEY_SHOW_HOT_SEARCH] ?: true,
@@ -295,8 +311,19 @@ class FolioPreferencesRepository(
         context.folioDataStore.edit { it[KEY_LAST_TAB] = tabIndex.coerceIn(0, 2) }
     }
 
-    suspend fun setSelectedGroupId(gid: String) {
-        context.folioDataStore.edit { it[KEY_SELECTED_GROUP] = gid }
+    suspend fun setSelectedGroupId(gid: String, accountUid: String? = null) {
+        context.folioDataStore.edit { prefs ->
+            prefs[KEY_SELECTED_GROUP] = gid
+            val cleanUid = accountUid?.trim().orEmpty()
+            if (cleanUid.isNotEmpty()) {
+                val currentMap = prefs[KEY_SELECTED_GROUP_BY_ACCOUNT_JSON]
+                    ?.let { raw -> runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull() }
+                    .orEmpty()
+                    .toMutableMap()
+                currentMap[cleanUid] = gid
+                prefs[KEY_SELECTED_GROUP_BY_ACCOUNT_JSON] = json.encodeToString(currentMap)
+            }
+        }
     }
 
     suspend fun updateDrawerItems(items: List<DrawerItemConfig>) {
@@ -325,6 +352,10 @@ class FolioPreferencesRepository(
 
     suspend fun setUnreadPollingEnabled(enabled: Boolean) {
         context.folioDataStore.edit { it[KEY_UNREAD_POLLING_ENABLED] = enabled }
+    }
+
+    suspend fun setDmUnreadPollingEnabled(enabled: Boolean) {
+        context.folioDataStore.edit { it[KEY_DM_UNREAD_POLLING_ENABLED] = enabled }
     }
 
     suspend fun setUnreadPollingIntervalMinutes(minutes: Int) {
@@ -474,6 +505,7 @@ class FolioPreferencesRepository(
         private val KEY_SHOW_DRAWER_LEFT = booleanPreferencesKey("show_drawer_from_left")
         private val KEY_LAST_TAB = intPreferencesKey("last_selected_tab")
         private val KEY_SELECTED_GROUP = stringPreferencesKey("selected_group_id")
+        private val KEY_SELECTED_GROUP_BY_ACCOUNT_JSON = stringPreferencesKey("selected_group_by_account_json")
         private val KEY_DRAWER_ITEMS_JSON = stringPreferencesKey("drawer_items_json")
         private val KEY_MINE_MENU_ITEMS_JSON = stringPreferencesKey("mine_menu_items_json")
         private val KEY_RECORD_BROWSE_HISTORY = booleanPreferencesKey("record_browse_history")
@@ -482,6 +514,7 @@ class FolioPreferencesRepository(
         private val KEY_GALLERY_IMAGE_QUALITY = stringPreferencesKey("gallery_image_quality")
         private val KEY_DEFAULT_PUBLISH_TAIL = stringPreferencesKey("default_publish_tail")
         private val KEY_UNREAD_POLLING_ENABLED = booleanPreferencesKey("unread_polling_enabled")
+        private val KEY_DM_UNREAD_POLLING_ENABLED = booleanPreferencesKey("dm_unread_polling_enabled")
         private val KEY_UNREAD_POLLING_INTERVAL = intPreferencesKey("unread_polling_interval_minutes")
         private val KEY_RECORD_SEARCH_HISTORY = booleanPreferencesKey("record_search_history")
         private val KEY_SHOW_HOT_SEARCH = booleanPreferencesKey("show_hot_search_in_search")

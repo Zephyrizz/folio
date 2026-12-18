@@ -28,6 +28,7 @@ class UnreadPollingWorker(
                 val decision = UnreadDeltaEvaluator.evaluate(
                     summary = res.data,
                     previousFingerprint = prefs.lastNotifiedUnreadFingerprint,
+                    includeDm = prefs.dmUnreadPollingEnabled,
                 )
                 if (decision.nextFingerprint != prefs.lastNotifiedUnreadFingerprint) {
                     prefsRepo.setLastNotifiedUnreadFingerprint(decision.nextFingerprint)
