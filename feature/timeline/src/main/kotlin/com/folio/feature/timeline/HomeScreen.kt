@@ -149,6 +149,7 @@ import com.folio.core.ui.folioDockActivePill
 import com.folio.core.ui.folioFrostedDockShadow
 import com.folio.core.ui.folioFrostedSurfaceShadow
 import com.folio.core.ui.folioRaisedSurface
+import com.folio.core.ui.mediaTransitionKey
 import com.folio.feature.auth.AccountManagerSheet
 import com.folio.feature.auth.WebLoginMode
 import com.folio.feature.auth.WeiboWebLoginScreen
@@ -213,8 +214,15 @@ fun HomeScreen(
             videoUrl = video.videoUrl.orEmpty(),
             videoQualities = video.videoQualities,
             videoSubtitles = video.videoSubtitles,
-            videoKey = video.id,
+            videoKey = mediaTransitionKey(video.id, video.thumbnailUrl),
+            posterUrl = video.thumbnailUrl.ifBlank { video.largeUrl },
+            initialAspectRatio = if (video.width > 0 && video.height > 0) {
+                video.width.toFloat() / video.height.toFloat()
+            } else {
+                0f
+            },
             title = state.activeVideoTitle,
+            skipOpenTransition = state.activeVideoSkipOpenTransition,
             okHttpClient = imageOkHttpClient,
             videoPipBridge = videoPipBridge,
             onDismiss = viewModel::closeVideo,
@@ -677,6 +685,12 @@ fun HomeScreen(
                                                     onOpenConversation = { conv ->
                                                         onOpenDirectMessage(conv.peerUser, conv.isStranger)
                                                     },
+                                                    onToggleBlockConversation = { conv ->
+                                                        viewModel.toggleBlockDirectMessageUser(conv)
+                                                    },
+                                                    onDeleteConversation = { conv ->
+                                                        viewModel.deleteDirectMessageConversation(conv)
+                                                    },
                                                     onOpenStrangerInbox = onOpenStrangerInbox,
                                                     onMarkAllRead = viewModel::markAllDirectMessagesRead,
                                                     onOpenWebChat = onOpenWebChat,
@@ -770,6 +784,12 @@ fun HomeScreen(
                                         onOpenBlacklist = { viewModel.setBlacklistSheetVisible(true) },
                                         onSetThemeMode = viewModel::setThemeMode,
                                         onOpenSettings = onOpenSettings,
+                                        onShowMessage = { msg ->
+                                            scope.launch {
+                                                snackbarHostState.currentSnackbarData?.dismiss()
+                                                snackbarHostState.showSnackbar(msg)
+                                            }
+                                        },
                                     )
                                 }
                             }
@@ -1020,7 +1040,7 @@ fun HomeScreen(
                                             initialIndex = idx,
                                             imageQualityTier = state.preferences.galleryImageQuality.tier,
                                             okHttpClient = imageOkHttpClient,
-                                            onOpenVideo = { video -> viewModel.openVideo(video) },
+                                            onOpenVideo = { video -> viewModel.openVideo(video, skipOpenTransition = true) },
                                             onDismiss = dismiss,
                                         )
                                     },
@@ -1122,7 +1142,7 @@ fun HomeScreen(
                                         initialIndex = idx,
                                         imageQualityTier = state.preferences.galleryImageQuality.tier,
                                         okHttpClient = imageOkHttpClient,
-                                        onOpenVideo = { video -> viewModel.openVideo(video) },
+                                        onOpenVideo = { video -> viewModel.openVideo(video, skipOpenTransition = true) },
                                         onDismiss = dismiss,
                                     )
                                 },
@@ -1273,7 +1293,7 @@ fun HomeScreen(
                 initialIndex = state.galleryInitialIndex,
                 imageQualityTier = state.preferences.galleryImageQuality.tier,
                 okHttpClient = imageOkHttpClient,
-                onOpenVideo = { video -> viewModel.openVideo(video) },
+                onOpenVideo = { video -> viewModel.openVideo(video, skipOpenTransition = true) },
                 onDismiss = viewModel::closeGallery,
             )
         }
@@ -1284,8 +1304,15 @@ fun HomeScreen(
                     videoUrl = video.videoUrl.orEmpty(),
                     videoQualities = video.videoQualities,
                     videoSubtitles = video.videoSubtitles,
-                    videoKey = video.id,
+                    videoKey = mediaTransitionKey(video.id, video.thumbnailUrl),
+                    posterUrl = video.thumbnailUrl.ifBlank { video.largeUrl },
+                    initialAspectRatio = if (video.width > 0 && video.height > 0) {
+                        video.width.toFloat() / video.height.toFloat()
+                    } else {
+                        0f
+                    },
                     title = state.activeVideoTitle,
+                    skipOpenTransition = state.activeVideoSkipOpenTransition,
                     okHttpClient = imageOkHttpClient,
                     videoPipBridge = videoPipBridge,
                     onDismiss = viewModel::closeVideo,

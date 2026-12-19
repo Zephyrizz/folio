@@ -107,6 +107,15 @@ class UserProfileViewModel(
     val toast: SharedFlow<String> = _toast.asSharedFlow()
 
     private var blacklistRules: List<BlacklistRuleEntity> = emptyList()
+    private var savedListIndex: Int = 0
+    private var savedListOffset: Int = 0
+
+    fun savedScrollPosition(): Pair<Int, Int> = savedListIndex to savedListOffset
+
+    fun saveScrollPosition(index: Int, offset: Int) {
+        savedListIndex = index.coerceAtLeast(0)
+        savedListOffset = offset.coerceAtLeast(0)
+    }
 
     init {
         viewModelScope.launch {

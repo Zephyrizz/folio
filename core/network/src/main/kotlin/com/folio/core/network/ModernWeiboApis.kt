@@ -695,6 +695,34 @@ interface WeiboChatApi {
     suspend fun resetStrangerUnread(
         @Field("source") source: String = WEBIM_SOURCE,
     ): Response<ResponseBody>
+
+    @FormUrlEncoded
+    @POST("webim/2/direct_messages/destroy_batch.json")
+    suspend fun deleteConversation(
+        @Field("uid") uid: String,
+        @Field("source") source: String = WEBIM_SOURCE,
+    ): Response<ResponseBody>
+
+    @FormUrlEncoded
+    @POST("webim/2/direct_messages/public/destroy_batch.json")
+    suspend fun deleteStrangerConversation(
+        @Field("uid") uid: String,
+        @Field("source") source: String = WEBIM_SOURCE,
+    ): Response<ResponseBody>
+
+    @FormUrlEncoded
+    @POST("webim/2/direct_messages/block_batch.json")
+    suspend fun blockDirectMessageUser(
+        @Field("uids") uids: String,
+        @Field("source") source: String = WEBIM_SOURCE,
+    ): Response<ResponseBody>
+
+    @FormUrlEncoded
+    @POST("webim/2/direct_messages/unblock_batch.json")
+    suspend fun unblockDirectMessageUser(
+        @Field("uids") uids: String,
+        @Field("source") source: String = WEBIM_SOURCE,
+    ): Response<ResponseBody>
 }
 
 interface WeiboRemindApi {

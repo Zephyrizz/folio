@@ -76,6 +76,7 @@ data class DirectMessageConversation(
     val lastMessageEpochMs: Long = 0L,
     val unreadCount: Int = 0,
     val isPinned: Boolean = false,
+    val isBlocked: Boolean = false,
     val isStranger: Boolean = false,
 ) {
     val displayName: String

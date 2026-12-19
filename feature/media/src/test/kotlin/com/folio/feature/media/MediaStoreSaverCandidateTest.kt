@@ -4,6 +4,7 @@ import com.folio.core.network.WeiboMediaItem
 import com.folio.core.network.WeiboMediaType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
 class MediaStoreSaverCandidateTest {
@@ -91,5 +92,47 @@ class MediaStoreSaverCandidateTest {
             ),
             candidates,
         )
+    }
+
+    @Test
+    fun `dedup key normalizes sinaimg hosts and buckets as well as dm fid`() {
+        val a = WeiboMediaItem(
+            id = "a",
+            type = WeiboMediaType.IMAGE,
+            thumbnailUrl = "https://wx1.sinaimg.cn/orj360/006AbC12gy1xyz.jpg?kid=1",
+            largeUrl = "https://wx1.sinaimg.cn/orj960/006AbC12gy1xyz.jpg",
+            originalUrl = "https://wx1.sinaimg.cn/large/006AbC12gy1xyz.jpg",
+        )
+        val b = WeiboMediaItem(
+            id = "b",
+            type = WeiboMediaType.IMAGE,
+            thumbnailUrl = "https://wx4.sinaimg.cn/bmiddle/006AbC12gy1xyz.jpg",
+            largeUrl = "https://wx4.sinaimg.cn/mw2000/006AbC12gy1xyz.jpg",
+            originalUrl = "https://wx4.sinaimg.cn/woriginal/006AbC12gy1xyz.jpg",
+        )
+        assertEquals("sinaimg:006abc12gy1xyz.jpg", MediaStoreSaver.buildImageDedupKey(a))
+        assertEquals(MediaStoreSaver.buildImageDedupKey(a), MediaStoreSaver.buildImageDedupKey(b))
+
+        val dm = WeiboMediaItem(
+            id = "dm1",
+            type = WeiboMediaType.IMAGE,
+            thumbnailUrl = "https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=123456",
+            largeUrl = "https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=123456",
+            originalUrl = "https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=123456",
+        )
+        assertEquals("dm_fid:123456", MediaStoreSaver.buildImageDedupKey(dm))
+    }
+
+    @Test
+    fun `deterministic image file name depends on content hash and extension`() {
+        val bytesA = byteArrayOf(1, 2, 3, 4, 5)
+        val bytesB = byteArrayOf(1, 2, 3, 4, 6)
+        val nameA1 = MediaStoreSaver.buildDeterministicImageFileName(bytesA, "jpg")
+        val nameA2 = MediaStoreSaver.buildDeterministicImageFileName(bytesA, "JPG")
+        val nameB = MediaStoreSaver.buildDeterministicImageFileName(bytesB, "jpg")
+
+        assertEquals(nameA1, nameA2)
+        assertNotEquals(nameA1, nameB)
+        assertEquals(true, nameA1.startsWith("Folio_") && nameA1.endsWith(".jpg"))
     }
 }

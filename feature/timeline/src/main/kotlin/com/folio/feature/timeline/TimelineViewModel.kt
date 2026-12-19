@@ -19,6 +19,7 @@ import com.folio.core.database.StatusHistoryEntity
 import com.folio.core.database.ThemeMode
 import com.folio.core.database.UserHistoryDao
 import com.folio.core.database.UserHistoryEntity
+import com.folio.core.network.DirectMessageConversation
 import com.folio.core.network.HotSearchItem
 import com.folio.core.network.MessageCategory
 import com.folio.core.network.MessageNoticeItem
@@ -120,6 +121,7 @@ data class HomeUiState(
     val galleryInitialIndex: Int = 0,
     val activeVideoItem: WeiboMediaItem? = null,
     val activeVideoTitle: String = "",
+    val activeVideoSkipOpenTransition: Boolean = false,
     val activeArticleTitle: String = "",
     val activeArticleUrl: String? = null,
     val articleLoading: Boolean = false,
@@ -1387,8 +1389,10 @@ class TimelineViewModel(
         if (items.isEmpty()) return
         val safeIdx = initialIndex.coerceIn(0, items.lastIndex)
         val tapped = items[safeIdx]
-        if (items.size == 1 && tapped.type == WeiboMediaType.VIDEO && !tapped.videoUrl.isNullOrBlank()) {
-            openVideo(tapped, title)
+        if (tapped.type == WeiboMediaType.VIDEO &&
+            (!tapped.videoUrl.isNullOrBlank() || tapped.videoQualities.isNotEmpty())
+        ) {
+            openVideo(tapped, title, skipOpenTransition = false)
         } else if (items.size == 1 && tapped.type != WeiboMediaType.VIDEO && !isDirectMediaUrl(tapped.largeUrl)) {
             viewModelScope.launch {
                 val resolved = networkClient.resolveInlineImageItem(tapped)
@@ -1409,7 +1413,11 @@ class TimelineViewModel(
         _uiState.update { it.copy(galleryItems = emptyList(), galleryInitialIndex = 0) }
     }
 
-    fun openVideo(item: WeiboMediaItem, title: String = "") {
+    fun openVideo(
+        item: WeiboMediaItem,
+        title: String = "",
+        skipOpenTransition: Boolean = false,
+    ) {
         val initialPlayUrl = item.videoUrl?.takeIf { it.isNotBlank() }
             ?: item.videoQualities.firstOrNull()?.url
         if (initialPlayUrl.isNullOrBlank()) {
@@ -1417,7 +1425,13 @@ class TimelineViewModel(
             return
         }
         val normalizedItem = if (item.videoUrl == initialPlayUrl) item else item.copy(videoUrl = initialPlayUrl)
-        _uiState.update { it.copy(activeVideoItem = normalizedItem, activeVideoTitle = title) }
+        _uiState.update {
+            it.copy(
+                activeVideoItem = normalizedItem,
+                activeVideoTitle = title,
+                activeVideoSkipOpenTransition = skipOpenTransition,
+            )
+        }
         val oid = normalizedItem.videoObjectId?.takeIf { it.isNotBlank() } ?: return
         viewModelScope.launch {
             val res = networkClient.fetchVideoPlayInfo(oid)
@@ -1448,7 +1462,13 @@ class TimelineViewModel(
     }
 
     fun closeVideo() {
-        _uiState.update { it.copy(activeVideoItem = null, activeVideoTitle = "") }
+        _uiState.update {
+            it.copy(
+                activeVideoItem = null,
+                activeVideoTitle = "",
+                activeVideoSkipOpenTransition = false,
+            )
+        }
     }
 
     fun openArticle(status: WeiboStatus) {
@@ -2048,6 +2068,95 @@ class TimelineViewModel(
                 state.copy(unreadSummary = state.unreadSummary.copy(dmPublic = 0))
             }
             _effects.emit(TimelineUiEffect.ShowMessage("已清空未关注人未读红点"))
+        }
+    }
+
+    fun deleteDirectMessageConversation(
+        conversation: DirectMessageConversation,
+        onFeedback: ((String) -> Unit)? = null,
+    ) {
+        val emitMsg: suspend (String) -> Unit = { msg ->
+            if (onFeedback != null) onFeedback(msg) else _effects.emit(TimelineUiEffect.ShowMessage(msg))
+        }
+        viewModelScope.launch {
+            when (val res = networkClient.deleteDmConversation(conversation.peerUid, isStranger = conversation.isStranger)) {
+                is NetworkResult.Success -> {
+                    _dmState.update { st ->
+                        val nextDmList = st.dmList.conversations.filterNot { it.peerUid == conversation.peerUid }
+                        val nextStrangerList = st.strangerInbox.conversations.filterNot { it.peerUid == conversation.peerUid }
+                        st.copy(
+                            dmList = st.dmList.copy(
+                                conversations = nextDmList,
+                                loadState = if (
+                                    nextDmList.isEmpty() &&
+                                    !st.dmList.hasStrangerFolder &&
+                                    st.dmList.loadState == PageLoadState.CONTENT
+                                ) {
+                                    PageLoadState.EMPTY
+                                } else {
+                                    st.dmList.loadState
+                                },
+                            ),
+                            strangerInbox = st.strangerInbox.copy(
+                                conversations = nextStrangerList,
+                                loadState = if (
+                                    nextStrangerList.isEmpty() &&
+                                    st.strangerInbox.loadState == PageLoadState.CONTENT
+                                ) {
+                                    PageLoadState.EMPTY
+                                } else {
+                                    st.strangerInbox.loadState
+                                },
+                            ),
+                        )
+                    }
+                    refreshUnreadCounts()
+                    emitMsg("已删除与 ${conversation.displayName} 的对话")
+                }
+                is NetworkResult.Failure -> {
+                    emitMsg("删除对话失败：${res.error.message}")
+                }
+            }
+        }
+    }
+
+    fun toggleBlockDirectMessageUser(
+        conversation: DirectMessageConversation,
+        onFeedback: ((String) -> Unit)? = null,
+    ) {
+        val targetBlock = !conversation.isBlocked
+        val emitMsg: suspend (String) -> Unit = { msg ->
+            if (onFeedback != null) onFeedback(msg) else _effects.emit(TimelineUiEffect.ShowMessage(msg))
+        }
+        viewModelScope.launch {
+            when (val res = networkClient.setDmUserBlocked(conversation.peerUid, block = targetBlock)) {
+                is NetworkResult.Success -> {
+                    _dmState.update { st ->
+                        st.copy(
+                            dmList = st.dmList.copy(
+                                conversations = st.dmList.conversations.map {
+                                    if (it.peerUid == conversation.peerUid) it.copy(isBlocked = targetBlock) else it
+                                },
+                            ),
+                            strangerInbox = st.strangerInbox.copy(
+                                conversations = st.strangerInbox.conversations.map {
+                                    if (it.peerUid == conversation.peerUid) it.copy(isBlocked = targetBlock) else it
+                                },
+                            ),
+                        )
+                    }
+                    val tip = if (targetBlock) {
+                        "已屏蔽 ${conversation.displayName} 的消息"
+                    } else {
+                        "已取消屏蔽 ${conversation.displayName} 的消息"
+                    }
+                    emitMsg(tip)
+                }
+                is NetworkResult.Failure -> {
+                    val action = if (targetBlock) "屏蔽" else "取消屏蔽"
+                    emitMsg("${action}失败：${res.error.message}")
+                }
+            }
         }
     }
 

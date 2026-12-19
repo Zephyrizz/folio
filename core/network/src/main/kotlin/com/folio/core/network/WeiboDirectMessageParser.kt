@@ -57,6 +57,8 @@ object WeiboDirectMessageParser {
             val displayUser = parseContactUser(userObj, rawUid)
             val remark = userObj.strVal("remark").orEmpty()
             val position = userObj["position"]?.jsonPrimitive?.intOrNull ?: 0
+            val isBlockedRaw = userObj["is_blocked"]?.jsonPrimitive?.content?.lowercase()
+            val isBlocked = isBlockedRaw == "true" || isBlockedRaw == "1"
             val epochMs = parsedMsg?.createdAtEpochMs ?: 0L
             val timeFallback = parsedMsg?.createdAt.orEmpty()
             val lastMessageTime = if (epochMs > 0L || timeFallback.isNotBlank()) {
@@ -75,6 +77,7 @@ object WeiboDirectMessageParser {
                 lastMessageEpochMs = epochMs,
                 unreadCount = unreadCount,
                 isPinned = position > 0,
+                isBlocked = isBlocked,
                 isStranger = isStrangerList,
             )
         }

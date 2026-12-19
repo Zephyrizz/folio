@@ -268,4 +268,69 @@ class WeiboJsonParserAndErrorTest {
         assertEquals("https://tvax1.sinaimg.cn/hd1024.jpg", hdOnly.avatarUrl)
         assertEquals("https://tvax1.sinaimg.cn/hd1024.jpg", hdOnly.fullAvatarUrl)
     }
+
+    @Test
+    fun `parseStatus extracts portrait dimensions for page_info videos`() {
+        val fromPagePic = WeiboJsonParser.parseStatus(
+            Json.parseToJsonElement(
+                """
+                {
+                  "idstr": "9001",
+                  "mid": "9001",
+                  "text": "竖屏视频A",
+                  "user": { "idstr": "1", "screen_name": "Poster" },
+                  "page_info": {
+                    "type": "video",
+                    "object_type": "video",
+                    "object_id": "1034:5001",
+                    "page_pic": {
+                      "url": "https://wx1.sinaimg.cn/orj480/cover_a.jpg",
+                      "width": 540,
+                      "height": 960
+                    },
+                    "media_info": {
+                      "stream_url": "https://f.video.weibocdn.com/a.mp4",
+                      "duration": 17
+                    }
+                  }
+                }
+                """.trimIndent(),
+            ).jsonObject,
+        )
+        val videoA = fromPagePic?.mediaItems?.singleOrNull()
+        assertEquals(540, videoA?.width)
+        assertEquals(960, videoA?.height)
+
+        val fromMediaInfo = WeiboJsonParser.parseStatus(
+            Json.parseToJsonElement(
+                """
+                {
+                  "idstr": "9002",
+                  "mid": "9002",
+                  "text": "竖屏视频B",
+                  "user": { "idstr": "1", "screen_name": "Poster" },
+                  "page_info": {
+                    "type": "11",
+                    "object_type": "video",
+                    "object_id": "1034:5002",
+                    "page_pic": {
+                      "url": "https://wx1.sinaimg.cn/orj480/cover_b.jpg",
+                      "width": 540,
+                      "height": 960
+                    },
+                    "media_info": {
+                      "video_width": 720,
+                      "video_height": 1280,
+                      "stream_url": "https://f.video.weibocdn.com/b.mp4",
+                      "duration": 12
+                    }
+                  }
+                }
+                """.trimIndent(),
+            ).jsonObject,
+        )
+        val videoB = fromMediaInfo?.mediaItems?.singleOrNull()
+        assertEquals(720, videoB?.width)
+        assertEquals(1280, videoB?.height)
+    }
 }

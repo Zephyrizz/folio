@@ -1,8 +1,10 @@
 package com.folio.feature.timeline.chat
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,21 +36,33 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,14 +80,18 @@ import coil3.compose.AsyncImage
 import com.folio.core.network.DirectMessageConversation
 import com.folio.core.network.WeiboUser
 import com.folio.core.ui.FolioDesign
+import com.folio.core.ui.FolioGroupedCard
+import com.folio.core.ui.FolioGroupedRow
 import com.folio.core.ui.FolioHairlineDivider
 import com.folio.core.ui.FolioSheetHandle
 import com.folio.core.ui.FolioSheetHeader
 import com.folio.core.ui.FolioStateContainer
 import com.folio.core.ui.PageLoadState
+import com.folio.core.ui.folioRaisedSurface
 import com.folio.core.ui.rememberFolioHaptics
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 
 enum class NotificationSubTab {
     NOTICES,
@@ -134,6 +152,8 @@ fun DirectMessageListContent(
     onLoadMore: () -> Unit,
     onLoginClick: () -> Unit,
     onOpenConversation: (DirectMessageConversation) -> Unit,
+    onToggleBlockConversation: (DirectMessageConversation) -> Unit = {},
+    onDeleteConversation: (DirectMessageConversation) -> Unit = {},
     onOpenStrangerInbox: () -> Unit,
     onMarkAllRead: () -> Unit,
     onOpenWebChat: () -> Unit,
@@ -141,6 +161,8 @@ fun DirectMessageListContent(
 ) {
     val tokens = FolioDesign.tokens
     val haptics = rememberFolioHaptics()
+    var actionTarget by remember { mutableStateOf<DirectMessageConversation?>(null) }
+    var deleteConfirmTarget by remember { mutableStateOf<DirectMessageConversation?>(null) }
 
     LaunchedEffect(listState, feed.conversations.size, feed.hasMore, feed.isLoadingMore) {
         snapshotFlow {
@@ -249,6 +271,10 @@ fun DirectMessageListContent(
                         DirectMessageConversationRow(
                             conversation = conversation,
                             onClick = { onOpenConversation(conversation) },
+                            onLongClick = {
+                                haptics.confirm()
+                                actionTarget = conversation
+                            },
                         )
                     }
 
@@ -287,6 +313,32 @@ fun DirectMessageListContent(
                 }
             }
         }
+    }
+
+    actionTarget?.let { target ->
+        DirectMessageConversationActionSheet(
+            conversation = target,
+            onToggleBlock = {
+                actionTarget = null
+                onToggleBlockConversation(target)
+            },
+            onRequestDelete = {
+                actionTarget = null
+                deleteConfirmTarget = target
+            },
+            onDismiss = { actionTarget = null },
+        )
+    }
+
+    deleteConfirmTarget?.let { target ->
+        DeleteConversationConfirmDialog(
+            conversation = target,
+            onConfirm = {
+                deleteConfirmTarget = null
+                onDeleteConversation(target)
+            },
+            onDismiss = { deleteConfirmTarget = null },
+        )
     }
 }
 
@@ -392,17 +444,22 @@ private fun StrangerFolderRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DirectMessageConversationRow(
     conversation: DirectMessageConversation,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val tokens = FolioDesign.tokens
     val avatarShape = RoundedCornerShape(percent = FolioDesign.readingStyle.avatarCornerPercent)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
     ) {
         Row(
             modifier = Modifier
@@ -462,6 +519,17 @@ fun DirectMessageConversationRow(
                         if (conversation.isPinned) {
                             Text(
                                 text = "置顶",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = tokens.inkSecondary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(tokens.surface)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                        if (conversation.isBlocked) {
+                            Text(
+                                text = "已屏蔽",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                 color = tokens.inkSecondary,
                                 modifier = Modifier
@@ -533,10 +601,23 @@ fun StrangerInboxScreen(
     onLoadMore: () -> Unit,
     onMarkAllRead: () -> Unit,
     onOpenConversation: (DirectMessageConversation) -> Unit,
+    onToggleBlockConversation: (DirectMessageConversation, onFeedback: (String) -> Unit) -> Unit = { _, _ -> },
+    onDeleteConversation: (DirectMessageConversation, onFeedback: (String) -> Unit) -> Unit = { _, _ -> },
 ) {
     val tokens = FolioDesign.tokens
     val haptics = rememberFolioHaptics()
     val listState = rememberLazyListState()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var actionTarget by remember { mutableStateOf<DirectMessageConversation?>(null) }
+    var deleteConfirmTarget by remember { mutableStateOf<DirectMessageConversation?>(null) }
+
+    val showToast: (String) -> Unit = { msg ->
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (state.conversations.isEmpty() && state.loadState == PageLoadState.LOADING) {
@@ -556,6 +637,11 @@ fun StrangerInboxScreen(
         }
     }
 
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(tokens.canvas),
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -626,6 +712,10 @@ fun StrangerInboxScreen(
                         DirectMessageConversationRow(
                             conversation = conversation,
                             onClick = { onOpenConversation(conversation) },
+                            onLongClick = {
+                                haptics.confirm()
+                                actionTarget = conversation
+                            },
                         )
                     }
                     if (state.isLoadingMore) {
@@ -648,6 +738,139 @@ fun StrangerInboxScreen(
             }
         }
     }
+
+    SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+    )
+    }
+
+    actionTarget?.let { target ->
+        DirectMessageConversationActionSheet(
+            conversation = target,
+            onToggleBlock = {
+                actionTarget = null
+                onToggleBlockConversation(target, showToast)
+            },
+            onRequestDelete = {
+                actionTarget = null
+                deleteConfirmTarget = target
+            },
+            onDismiss = { actionTarget = null },
+        )
+    }
+
+    deleteConfirmTarget?.let { target ->
+        DeleteConversationConfirmDialog(
+            conversation = target,
+            onConfirm = {
+                deleteConfirmTarget = null
+                onDeleteConversation(target, showToast)
+            },
+            onDismiss = { deleteConfirmTarget = null },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DirectMessageConversationActionSheet(
+    conversation: DirectMessageConversation,
+    onToggleBlock: () -> Unit,
+    onRequestDelete: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val tokens = FolioDesign.tokens
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = tokens.canvas,
+        scrimColor = tokens.scrim,
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        dragHandle = { FolioSheetHandle() },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = tokens.gutter)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = conversation.displayName,
+                style = MaterialTheme.typography.labelMedium,
+                color = tokens.inkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            FolioGroupedCard {
+                FolioGroupedRow(
+                    title = if (conversation.isBlocked) "取消屏蔽此人消息" else "屏蔽此人消息",
+                    leadingIcon = Icons.Rounded.Block,
+                    showChevron = false,
+                    showDivider = true,
+                    onClick = onToggleBlock,
+                )
+                FolioGroupedRow(
+                    title = "删除对话",
+                    leadingIcon = Icons.Rounded.DeleteOutline,
+                    destructive = true,
+                    showChevron = false,
+                    showDivider = false,
+                    onClick = onRequestDelete,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .folioRaisedSurface(
+                        shape = RoundedCornerShape(14.dp),
+                        backgroundColor = tokens.surface,
+                        borderColor = tokens.hairline,
+                        elevation = 1.dp,
+                    )
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "取消",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = tokens.inkPrimary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeleteConversationConfirmDialog(
+    conversation: DirectMessageConversation,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val tokens = FolioDesign.tokens
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("删除对话") },
+        text = { Text("确认删除与「${conversation.displayName}」的私聊记录吗？删除后无法恢复。") },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text("删除", color = tokens.semanticRed)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

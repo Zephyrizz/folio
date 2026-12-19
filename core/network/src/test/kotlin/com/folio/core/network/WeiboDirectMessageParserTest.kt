@@ -46,7 +46,8 @@ class WeiboDirectMessageParserTest {
                     "avatar_large": "http://tvax1.sinaimg.cn/crop.jpg",
                     "verified": true,
                     "verified_type": 0,
-                    "position": 1
+                    "position": 1,
+                    "is_blocked": true
                   },
                   "message": {
                     "idstr": "9002",
@@ -101,6 +102,7 @@ class WeiboDirectMessageParserTest {
         assertEquals("https://tvax1.sinaimg.cn/crop.jpg", conv.peerUser.avatarUrl)
         assertTrue(conv.peerUser.verified)
         assertTrue(conv.isPinned)
+        assertTrue(conv.isBlocked)
         assertEquals(2, conv.unreadCount)
         assertEquals("[图片]", conv.lastMessageText)
     }

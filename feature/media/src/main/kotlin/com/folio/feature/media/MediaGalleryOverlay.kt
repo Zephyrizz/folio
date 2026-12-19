@@ -4,23 +4,32 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.view.ViewGroup
+import java.lang.ref.WeakReference
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +37,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -65,6 +75,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,15 +85,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
@@ -93,6 +110,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import coil3.BitmapImage
 import coil3.compose.AsyncImage
 import com.folio.core.network.WeiboMediaItem
 import com.folio.core.network.WeiboMediaType
@@ -101,11 +119,31 @@ import com.folio.core.ui.FolioEaseOut
 import com.folio.core.ui.FolioGroupedCard
 import com.folio.core.ui.FolioGroupedRow
 import com.folio.core.ui.FolioSheetHandle
-import com.folio.core.ui.rememberFolioHaptics
+import com.folio.core.ui.LocalMediaTransitionRegistry
+import com.folio.core.ui.MediaSourceBounds
+import com.folio.core.ui.applyDragToBounds
+import com.folio.core.ui.clampPanOffset
+import com.folio.core.ui.computeClosingBackdropAlpha
+import com.folio.core.ui.computeDoubleTapZoom
+import com.folio.core.ui.computeDragBackdropAlpha
+import com.folio.core.ui.computeDragDismissScale
+import com.folio.core.ui.computeFittedRect
 import com.folio.core.ui.folioRaisedSurface
+import com.folio.core.ui.lerpBounds
+import com.folio.core.ui.mediaTransitionKey
+import com.folio.core.ui.rememberFolioHaptics
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private enum class MediaTransitionPhase {
+    OPENING,
+    OPEN,
+    CLOSING,
+}
 
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -125,9 +163,11 @@ fun MediaGalleryOverlay(
     }
 
     val context = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val tokens = FolioDesign.tokens
     val haptics = rememberFolioHaptics()
+    val registry = LocalMediaTransitionRegistry.current
     val snackbarHostState = remember { SnackbarHostState() }
     val safeStartIndex = initialIndex.coerceIn(0, items.lastIndex)
     val pagerState = rememberPagerState(initialPage = safeStartIndex, pageCount = { items.size })
@@ -135,16 +175,163 @@ fun MediaGalleryOverlay(
     var showChrome by remember { mutableStateOf(true) }
     var activeScale by remember { mutableFloatStateOf(1f) }
     var dismissProgress by remember { mutableFloatStateOf(0f) }
+    var dragBackdropAlpha by remember { mutableFloatStateOf(1f) }
     var actionMenuTarget by remember { mutableStateOf<WeiboMediaItem?>(null) }
     var qrDecodedResult by remember { mutableStateOf<String?>(null) }
     var isWorking by remember { mutableStateOf(false) }
 
-    BackHandler { onDismiss() }
+    var transitionPhase by remember { mutableStateOf(MediaTransitionPhase.OPENING) }
+    val openProgress = remember { Animatable(0f) }
+    val closeProgress = remember { Animatable(0f) }
+    var openSourceBounds by remember { mutableStateOf<MediaSourceBounds?>(null) }
+    var closeStartBounds by remember { mutableStateOf<MediaSourceBounds?>(null) }
+    var closeTargetBounds by remember { mutableStateOf<MediaSourceBounds?>(null) }
+    var closeBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var closeStartBackdropAlpha by remember { mutableFloatStateOf(1f) }
+    var rootOffset by remember { mutableStateOf(Offset.Zero) }
+    var viewportWidthPx by remember { mutableFloatStateOf(0f) }
+    var viewportHeightPx by remember { mutableFloatStateOf(0f) }
+    val aspectRatios = remember { mutableStateMapOf<String, Float>() }
+    val loadedBitmaps = remember { mutableMapOf<String, WeakReference<Bitmap>>() }
 
     val currentItem = items.getOrElse(pagerState.currentPage) { items.first() }
-    val backdropAlpha = (1f - dismissProgress * 0.85f).coerceIn(0.15f, 1f)
+    val currentKey = mediaTransitionKey(currentItem.id, currentItem.thumbnailUrl)
     val resolvedCaptions = remember { mutableStateMapOf<String, String>() }
     val activeSourceMid = currentItem.sourceMid?.takeIf { it.isNotBlank() }
+
+    fun itemAspectRatio(item: WeiboMediaItem): Float {
+        aspectRatios[item.id]?.let { if (it > 0.05f) return it }
+        if (item.width > 0 && item.height > 0) return item.width.toFloat() / item.height.toFloat()
+        val key = mediaTransitionKey(item.id, item.thumbnailUrl)
+        registry?.lookupAspectRatio(key)?.let { if (it > 0.05f) return it }
+        val bmp = loadedBitmaps[item.id]?.get()?.takeUnless { it.isRecycled }
+            ?: registry?.lookupPreviewBitmap(key)
+        if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+            return bmp.width.toFloat() / bmp.height.toFloat()
+        }
+        return if (viewportHeightPx > 0f) viewportWidthPx / viewportHeightPx else 1f
+    }
+
+    fun requestAnimatedClose(
+        dragOffset: Offset = Offset.Zero,
+        dragScale: Float = 1f,
+        startAlpha: Float = 1f,
+    ) {
+        if (transitionPhase == MediaTransitionPhase.CLOSING) return
+        showChrome = false
+        actionMenuTarget = null
+        qrDecodedResult = null
+        val targetItem = items.getOrElse(pagerState.currentPage) { items.first() }
+        val targetKey = mediaTransitionKey(targetItem.id, targetItem.thumbnailUrl)
+        val fitted = computeFittedRect(viewportWidthPx, viewportHeightPx, itemAspectRatio(targetItem))
+        if (transitionPhase == MediaTransitionPhase.OPENING && openSourceBounds != null) {
+            val openFraction = openProgress.value.coerceIn(0f, 1f)
+            closeStartBounds = lerpBounds(openSourceBounds!!, fitted, openFraction)
+            closeStartBackdropAlpha = openFraction
+        } else {
+            closeStartBounds = applyDragToBounds(fitted, dragOffset.x, dragOffset.y, dragScale)
+            closeStartBackdropAlpha = startAlpha.coerceIn(0f, 1f)
+        }
+        val resolvedCloseBmp = loadedBitmaps[targetItem.id]?.get()?.takeUnless { it.isRecycled }
+            ?: registry?.lookupPreviewBitmap(targetKey)
+        closeBitmap = resolvedCloseBmp
+        closeTargetBounds = if (resolvedCloseBmp != null) {
+            registry?.lookupVisibleBounds(
+                key = targetKey,
+                viewportWidthPx = viewportWidthPx,
+                viewportHeightPx = viewportHeightPx,
+                rootOffsetX = rootOffset.x,
+                rootOffsetY = rootOffset.y,
+            )
+        } else {
+            null
+        }
+        if (closeTargetBounds != null) {
+            registry?.hiddenKey = targetKey
+        } else {
+            registry?.clearHiddenIfMatches(targetKey)
+        }
+        transitionPhase = MediaTransitionPhase.CLOSING
+    }
+
+    DisposableEffect(registry) {
+        onDispose {
+            registry?.hiddenKey = null
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val initialItem = items[safeStartIndex]
+        val initKey = mediaTransitionKey(initialItem.id, initialItem.thumbnailUrl)
+        val found = if (viewportWidthPx > 0f && viewportHeightPx > 0f) {
+            registry?.lookupVisibleBounds(
+                key = initKey,
+                viewportWidthPx = viewportWidthPx,
+                viewportHeightPx = viewportHeightPx,
+                rootOffsetX = rootOffset.x,
+                rootOffsetY = rootOffset.y,
+            )
+        } else {
+            null
+        }
+        openSourceBounds = found
+        if (found != null) {
+            registry?.hiddenKey = initKey
+            openProgress.snapTo(0f)
+            openProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.86f,
+                    stiffness = 380f,
+                ),
+            )
+        } else {
+            openProgress.snapTo(0f)
+            openProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 220, easing = FolioEaseOut),
+            )
+        }
+        if (transitionPhase == MediaTransitionPhase.OPENING) {
+            transitionPhase = MediaTransitionPhase.OPEN
+        }
+    }
+
+    LaunchedEffect(transitionPhase) {
+        if (transitionPhase == MediaTransitionPhase.CLOSING) {
+            closeProgress.snapTo(0f)
+            if (closeTargetBounds != null) {
+                closeProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = 0.88f,
+                        stiffness = 420f,
+                    ),
+                )
+            } else {
+                closeProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 190, easing = FolioEaseOut),
+                )
+            }
+            registry?.hiddenKey = null
+            onDismiss()
+        }
+    }
+
+    LaunchedEffect(pagerState.currentPage, transitionPhase) {
+        if (transitionPhase == MediaTransitionPhase.OPEN) {
+            registry?.hiddenKey = currentKey
+        }
+    }
+
+    BackHandler { requestAnimatedClose() }
+
+    val backdropAlpha = when (transitionPhase) {
+        MediaTransitionPhase.OPENING -> openProgress.value.coerceIn(0f, 1f)
+        MediaTransitionPhase.OPEN -> dragBackdropAlpha
+        MediaTransitionPhase.CLOSING -> computeClosingBackdropAlpha(closeStartBackdropAlpha, closeProgress.value)
+    }
 
     LaunchedEffect(activeSourceMid, currentItem.sourceText) {
         val mid = activeSourceMid ?: return@LaunchedEffect
@@ -162,15 +349,63 @@ fun MediaGalleryOverlay(
             ?: activeSourceMid?.let { resolvedCaptions[it] }
         )?.trim().orEmpty()
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                rootOffset = coords.positionInWindow()
+                viewportWidthPx = coords.size.width.toFloat()
+                viewportHeightPx = coords.size.height.toFloat()
+            }
             .background(Color.Black.copy(alpha = backdropAlpha)),
     ) {
+        viewportWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        viewportHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+
+        val initItem = items[safeStartIndex]
+        val initKey = mediaTransitionKey(initItem.id, initItem.thumbnailUrl)
+        val syncOpenBounds = remember(safeStartIndex, constraints.maxWidth, constraints.maxHeight, rootOffset) {
+            registry?.lookupVisibleBounds(
+                key = initKey,
+                viewportWidthPx = viewportWidthPx,
+                viewportHeightPx = viewportHeightPx,
+                rootOffsetX = rootOffset.x,
+                rootOffsetY = rootOffset.y,
+            )
+        }
+        val activeOpenBounds = openSourceBounds ?: syncOpenBounds
+
+        val fallbackContentScale = when {
+            transitionPhase == MediaTransitionPhase.OPENING && activeOpenBounds == null ->
+                0.90f + 0.10f * openProgress.value
+            transitionPhase == MediaTransitionPhase.CLOSING && closeTargetBounds == null ->
+                1f - 0.16f * closeProgress.value
+            else -> 1f
+        }
+        val pagerAlpha = when {
+            transitionPhase == MediaTransitionPhase.OPENING && activeOpenBounds != null -> 0f
+            transitionPhase == MediaTransitionPhase.CLOSING && closeTargetBounds != null -> 0f
+            transitionPhase == MediaTransitionPhase.OPENING && activeOpenBounds == null ->
+                openProgress.value.coerceIn(0f, 1f)
+            transitionPhase == MediaTransitionPhase.CLOSING && closeTargetBounds == null ->
+                (1f - closeProgress.value).coerceIn(0f, 1f)
+            else -> 1f
+        }
+
+        // Always keep HorizontalPager composed so the high-res image starts loading on frame 0
+        // and hands off seamlessly with zero blank flash when the hero flight lands.
         HorizontalPager(
             state = pagerState,
-            userScrollEnabled = activeScale <= 1.02f && dismissProgress == 0f,
-            modifier = Modifier.fillMaxSize(),
+            userScrollEnabled = transitionPhase == MediaTransitionPhase.OPEN &&
+                activeScale <= 1.02f &&
+                dismissProgress == 0f,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = fallbackContentScale
+                    scaleY = fallbackContentScale
+                    alpha = pagerAlpha
+                },
         ) { page ->
             val item = items[page]
             when (item.type) {
@@ -187,11 +422,25 @@ fun MediaGalleryOverlay(
                         item = item,
                         imageQualityTier = imageQualityTier,
                         isCurrentPage = page == pagerState.currentPage,
+                        isOverlayOpen = transitionPhase == MediaTransitionPhase.OPEN,
                         okHttpClient = okHttpClient,
+                        onIntrinsicAspectRatio = { ratio -> aspectRatios[item.id] = ratio },
+                        onLoadedBitmap = { bmp ->
+                            if (bmp != null && !bmp.isRecycled) {
+                                loadedBitmaps[item.id] = WeakReference(bmp)
+                            }
+                        },
                         onScaleChanged = { if (page == pagerState.currentPage) activeScale = it },
-                        onDismissProgress = { if (page == pagerState.currentPage) dismissProgress = it },
-                        onPullDismiss = onDismiss,
-                        onTap = { showChrome = !showChrome },
+                        onDismissProgress = { progress, alpha ->
+                            if (page == pagerState.currentPage) {
+                                dismissProgress = progress
+                                dragBackdropAlpha = alpha
+                            }
+                        },
+                        onPullDismiss = { dragOff, dragScale, alpha ->
+                            requestAnimatedClose(dragOff, dragScale, alpha)
+                        },
+                        onTap = { requestAnimatedClose() },
                         onLongPress = { actionMenuTarget = item },
                     )
                 }
@@ -209,10 +458,24 @@ fun MediaGalleryOverlay(
                         ZoomableImagePage(
                             item = item,
                             imageUrl = displayUrl,
+                            isOverlayOpen = transitionPhase == MediaTransitionPhase.OPEN,
+                            onIntrinsicAspectRatio = { ratio -> aspectRatios[item.id] = ratio },
+                            onLoadedBitmap = { bmp ->
+                                if (bmp != null && !bmp.isRecycled) {
+                                    loadedBitmaps[item.id] = WeakReference(bmp)
+                                }
+                            },
                             onScaleChanged = { if (page == pagerState.currentPage) activeScale = it },
-                            onDismissProgress = { if (page == pagerState.currentPage) dismissProgress = it },
-                            onPullDismiss = onDismiss,
-                            onTap = { onDismiss() },
+                            onDismissProgress = { progress, alpha ->
+                                if (page == pagerState.currentPage) {
+                                    dismissProgress = progress
+                                    dragBackdropAlpha = alpha
+                                }
+                            },
+                            onPullDismiss = { dragOff, dragScale, alpha ->
+                                requestAnimatedClose(dragOff, dragScale, alpha)
+                            },
+                            onTap = { requestAnimatedClose() },
                             onLongPress = { actionMenuTarget = item },
                         )
                     }
@@ -220,11 +483,74 @@ fun MediaGalleryOverlay(
             }
         }
 
+        // Shared-element hero flight overlay (opening & closing using synchronous Bitmaps for zero black flash)
+        if (transitionPhase == MediaTransitionPhase.OPENING && activeOpenBounds != null) {
+            val destRect = computeFittedRect(viewportWidthPx, viewportHeightPx, itemAspectRatio(initItem))
+            val frameRect = lerpBounds(activeOpenBounds, destRect, openProgress.value.coerceIn(0f, 1.05f))
+            val cornerDp = with(density) { frameRect.cornerRadiusPx.toDp() }
+            val widthDp = with(density) { frameRect.width.toDp() }
+            val heightDp = with(density) { frameRect.height.toDp() }
+            val openBmp = remember(initKey) { registry?.lookupPreviewBitmap(initKey) }
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(frameRect.left.roundToInt(), frameRect.top.roundToInt()) }
+                    .size(widthDp, heightDp)
+                    .clip(RoundedCornerShape(cornerDp)),
+            ) {
+                if (openBmp != null && !openBmp.isRecycled) {
+                    Image(
+                        bitmap = openBmp.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    val thumbUrl = initItem.thumbnailUrl.ifBlank { initItem.largeUrl }
+                    AsyncImage(
+                        model = thumbUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        } else if (transitionPhase == MediaTransitionPhase.CLOSING && closeTargetBounds != null && closeStartBounds != null) {
+            val targetItem = items.getOrElse(pagerState.currentPage) { items.first() }
+            val frameRect = lerpBounds(closeStartBounds!!, closeTargetBounds!!, closeProgress.value.coerceIn(0f, 1.05f))
+            val cornerDp = with(density) { frameRect.cornerRadiusPx.toDp() }
+            val widthDp = with(density) { frameRect.width.toDp() }
+            val heightDp = with(density) { frameRect.height.toDp() }
+            val snapCloseBmp = closeBitmap
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(frameRect.left.roundToInt(), frameRect.top.roundToInt()) }
+                    .size(widthDp, heightDp)
+                    .clip(RoundedCornerShape(cornerDp)),
+            ) {
+                if (snapCloseBmp != null && !snapCloseBmp.isRecycled) {
+                    Image(
+                        bitmap = snapCloseBmp.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    val thumbUrl = targetItem.thumbnailUrl.ifBlank { targetItem.largeUrl }
+                    AsyncImage(
+                        model = thumbUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+
         // Top Floating Capsule Chrome (Braun OLED Dark)
         AnimatedVisibility(
-            visible = showChrome && dismissProgress < 0.05f,
+            visible = transitionPhase == MediaTransitionPhase.OPEN && showChrome && dismissProgress < 0.05f,
             enter = fadeIn(androidx.compose.animation.core.tween(200, easing = FolioEaseOut)),
-            exit = fadeOut(androidx.compose.animation.core.tween(180, easing = FolioEaseOut)),
+            exit = fadeOut(androidx.compose.animation.core.tween(140, easing = FolioEaseOut)),
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
             Row(
@@ -242,7 +568,7 @@ fun MediaGalleryOverlay(
                     GalleryCapsuleIconButton(
                         icon = Icons.Rounded.Close,
                         contentDescription = "关闭画廊",
-                        onClick = onDismiss,
+                        onClick = { requestAnimatedClose() },
                     )
                     val typeLabel = when {
                         currentItem.type == WeiboMediaType.LIVE_PHOTO -> "LIVE"
@@ -294,12 +620,29 @@ fun MediaGalleryOverlay(
                                     scope.launch {
                                         isWorking = true
                                         var savedCount = 0
+                                        var duplicateCount = 0
                                         for (media in items) {
                                             val res = saveMediaItem(context, okHttpClient, media, forceStaticImage = true)
-                                            if (res.isSuccess) savedCount++
+                                            when (res.getOrNull()) {
+                                                is MediaSaveOutcome.Saved -> savedCount++
+                                                is MediaSaveOutcome.AlreadyExists -> duplicateCount++
+                                                null -> Unit
+                                            }
                                         }
                                         isWorking = false
-                                        snackbarHostState.showSnackbar("已保存全部 $savedCount/${items.size} 项至相册 FolioMedia")
+                                        val msg = when {
+                                            savedCount == 0 && duplicateCount == items.size ->
+                                                "全部 ${items.size} 张图片均已保存过，未重复保存"
+                                            savedCount > 0 && duplicateCount > 0 ->
+                                                "已保存 $savedCount 张至相册 FolioMedia，跳过 $duplicateCount 张重复图片"
+                                            savedCount == 0 && duplicateCount > 0 ->
+                                                "跳过 $duplicateCount 张重复图片，其余保存失败"
+                                            savedCount > 0 ->
+                                                "已保存全部 $savedCount/${items.size} 项至相册 FolioMedia"
+                                            else ->
+                                                "保存失败，请稍后重试"
+                                        }
+                                        snackbarHostState.showSnackbar(msg)
                                     }
                                 }
                                 .padding(horizontal = 12.dp, vertical = 7.dp),
@@ -331,7 +674,12 @@ fun MediaGalleryOverlay(
                                 isWorking = false
                                 snackbarHostState.showSnackbar(
                                     res.fold(
-                                        onSuccess = { name -> "已保存原图至相册 FolioMedia ($name)" },
+                                        onSuccess = { outcome ->
+                                            when (outcome) {
+                                                is MediaSaveOutcome.Saved -> "已保存原图至相册 FolioMedia (${outcome.displayName})"
+                                                is MediaSaveOutcome.AlreadyExists -> "该图片已保存过，未重复保存"
+                                            }
+                                        },
                                         onFailure = { err -> "保存失败：${err.message}" },
                                     ),
                                 )
@@ -384,9 +732,9 @@ fun MediaGalleryOverlay(
         val hasBottomCaption = activeSourceMid != null && activeCaption.isNotBlank()
 
         AnimatedVisibility(
-            visible = showChrome && dismissProgress < 0.05f && hasBottomCaption,
+            visible = transitionPhase == MediaTransitionPhase.OPEN && showChrome && dismissProgress < 0.05f && hasBottomCaption,
             enter = fadeIn(androidx.compose.animation.core.tween(200, easing = FolioEaseOut)),
-            exit = fadeOut(androidx.compose.animation.core.tween(180, easing = FolioEaseOut)),
+            exit = fadeOut(androidx.compose.animation.core.tween(140, easing = FolioEaseOut)),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             Column(
@@ -395,6 +743,7 @@ fun MediaGalleryOverlay(
                     .background(Color(0xD90B0B0E))
                     .clickable(enabled = activeSourceMid != null && onOpenSourceStatus != null) {
                         activeSourceMid?.let { mid ->
+                            registry?.hiddenKey = null
                             onDismiss()
                             onOpenSourceStatus?.invoke(mid)
                         }
@@ -480,7 +829,12 @@ fun MediaGalleryOverlay(
                                     isWorking = false
                                     snackbarHostState.showSnackbar(
                                         res.fold(
-                                            onSuccess = { "已保存至相册 FolioMedia ($it)" },
+                                            onSuccess = { outcome ->
+                                                when (outcome) {
+                                                    is MediaSaveOutcome.Saved -> "已保存至相册 FolioMedia (${outcome.displayName})"
+                                                    is MediaSaveOutcome.AlreadyExists -> "该图片已保存过，未重复保存"
+                                                }
+                                            },
                                             onFailure = { "保存失败：${it.message}" },
                                         ),
                                     )
@@ -649,102 +1003,317 @@ fun MediaGalleryOverlay(
 private fun ZoomableImagePage(
     item: WeiboMediaItem,
     imageUrl: String,
+    isOverlayOpen: Boolean,
+    onIntrinsicAspectRatio: (Float) -> Unit,
+    onLoadedBitmap: (Bitmap?) -> Unit = {},
     onScaleChanged: (Float) -> Unit,
-    onDismissProgress: (Float) -> Unit,
-    onPullDismiss: () -> Unit,
+    onDismissProgress: (progress: Float, backdropAlpha: Float) -> Unit,
+    onPullDismiss: (dragOffset: Offset, dragScale: Float, backdropAlpha: Float) -> Unit,
     onTap: () -> Unit,
     onLongPress: () -> Unit,
 ) {
-    var scale by remember(item.id) { mutableFloatStateOf(1f) }
-    var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
-    var dragY by remember(item.id) { mutableFloatStateOf(0f) }
-
-    LaunchedEffect(scale) { onScaleChanged(scale) }
-    LaunchedEffect(dragY) {
-        val progress = if (scale <= 1.02f && dragY > 0f) (dragY / 480f).coerceIn(0f, 1f) else 0f
-        onDismissProgress(progress)
-    }
-
-    val pullScale = if (scale <= 1.02f && dragY > 0f) {
-        (1f - (dragY / 480f).coerceIn(0f, 1f) * 0.35f)
-    } else {
-        1f
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(item.id) {
-                detectTapGestures(
-                    onTap = { onTap() },
-                    onDoubleTap = {
-                        if (scale > 1.2f) {
-                            scale = 1f
-                            offset = Offset.Zero
-                        } else {
-                            scale = 2.5f
-                        }
-                    },
-                    onLongPress = { onLongPress() },
-                )
-            }
-            .pointerInput(item.id) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    var pullingDown = false
-                    do {
-                        val event = awaitPointerEvent()
-                        val pressedCount = event.changes.count { it.pressed }
-                        val zoomChange = event.calculateZoom()
-                        val panChange = event.calculatePan()
-
-                        if (pressedCount >= 2 || scale > 1.02f) {
-                            val newScale = (scale * zoomChange).coerceIn(1f, 4f)
-                            val newOffset = if (newScale <= 1.02f) {
-                                Offset.Zero
-                            } else {
-                                Offset(
-                                    x = (offset.x + panChange.x).coerceIn(-900f, 900f),
-                                    y = (offset.y + panChange.y).coerceIn(-1200f, 1200f),
-                                )
-                            }
-                            scale = newScale
-                            offset = newOffset
-                            event.changes.forEach { if (it.positionChanged()) it.consume() }
-                        } else if (pressedCount == 1) {
-                            val isVerticalDown = panChange.y > 0f && abs(panChange.y) > abs(panChange.x) * 1.15f
-                            if (pullingDown || isVerticalDown) {
-                                pullingDown = true
-                                dragY = (dragY + panChange.y).coerceAtLeast(0f)
-                                event.changes.forEach { if (it.positionChanged()) it.consume() }
-                            }
-                        }
-                    } while (event.changes.any { it.pressed })
-
-                    if (pullingDown) {
-                        if (dragY > 220f) {
-                            onPullDismiss()
-                        } else {
-                            dragY = 0f
-                        }
-                    }
-                }
+    val scope = rememberCoroutineScope()
+    val scaleAnim = remember(item.id) { Animatable(1f) }
+    val offsetXAnim = remember(item.id) { Animatable(0f) }
+    val offsetYAnim = remember(item.id) { Animatable(0f) }
+    val dragXAnim = remember(item.id) { Animatable(0f) }
+    val dragYAnim = remember(item.id) { Animatable(0f) }
+    val registry = LocalMediaTransitionRegistry.current
+    val transitionKey = mediaTransitionKey(item.id, item.thumbnailUrl)
+    val thumbUrl = item.thumbnailUrl.ifBlank { item.largeUrl }
+    val previewBmp = remember(transitionKey) { registry?.lookupPreviewBitmap(transitionKey) }
+    var imageAspectRatio by remember(item.id) {
+        mutableFloatStateOf(
+            when {
+                item.width > 0 && item.height > 0 -> item.width.toFloat() / item.height.toFloat()
+                else -> registry?.lookupAspectRatio(transitionKey) ?: 1f
             },
+        )
+    }
+    var isLoadingHighRes by remember(item.id, imageUrl) { mutableStateOf(true) }
+    var highResLoaded by remember(item.id, imageUrl) { mutableStateOf(false) }
+    var loadFailed by remember(item.id, imageUrl) { mutableStateOf(false) }
+    var retryNonce by remember(item.id, imageUrl) { mutableIntStateOf(0) }
+    var showLoadingIndicator by remember(item.id, imageUrl) { mutableStateOf(false) }
+
+    LaunchedEffect(isLoadingHighRes, highResLoaded, isOverlayOpen) {
+        if (isLoadingHighRes && !highResLoaded && isOverlayOpen) {
+            delay(120L)
+            if (isLoadingHighRes && !highResLoaded) {
+                showLoadingIndicator = true
+            }
+        } else {
+            showLoadingIndicator = false
+        }
+    }
+
+    LaunchedEffect(scaleAnim.value) {
+        onScaleChanged(scaleAnim.value)
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center,
     ) {
-        AsyncImage(
-            model = imageUrl,
-            contentDescription = null,
-            contentScale = ContentScale.Fit,
+        val vpW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val vpH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val fitted = computeFittedRect(vpW, vpH, imageAspectRatio)
+
+        LaunchedEffect(dragYAnim.value, scaleAnim.value, vpH) {
+            val activeDrag = scaleAnim.value <= 1.02f && dragYAnim.value > 0f
+            val progress = if (activeDrag) (dragYAnim.value / (vpH * 0.45f)).coerceIn(0f, 1f) else 0f
+            val alpha = if (activeDrag) computeDragBackdropAlpha(dragYAnim.value, vpH) else 1f
+            onDismissProgress(progress, alpha)
+        }
+
+        val pullScale = if (scaleAnim.value <= 1.02f && dragYAnim.value > 0f) {
+            computeDragDismissScale(dragYAnim.value, vpH)
+        } else {
+            1f
+        }
+
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    val effectiveScale = scale * pullScale
-                    scaleX = effectiveScale
-                    scaleY = effectiveScale
-                    translationX = offset.x
-                    translationY = offset.y + dragY
+                .pointerInput(item.id, vpW, vpH, imageAspectRatio) {
+                    detectTapGestures(
+                        onTap = { onTap() },
+                        onDoubleTap = { tapOffset ->
+                            val (targetScale, targetOffset) = computeDoubleTapZoom(
+                                tapOffset = tapOffset,
+                                viewportWidth = vpW,
+                                viewportHeight = vpH,
+                                contentWidth = fitted.width,
+                                contentHeight = fitted.height,
+                                currentScale = scaleAnim.value,
+                                targetScale = 2.5f,
+                            )
+                            val spec = spring<Float>(dampingRatio = 0.85f, stiffness = 420f)
+                            scope.launch {
+                                coroutineScope {
+                                    launch { scaleAnim.animateTo(targetScale, spec) }
+                                    launch { offsetXAnim.animateTo(targetOffset.x, spec) }
+                                    launch { offsetYAnim.animateTo(targetOffset.y, spec) }
+                                }
+                            }
+                        },
+                        onLongPress = { onLongPress() },
+                    )
+                }
+                .pointerInput(item.id, vpW, vpH, imageAspectRatio) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var pullingDown = false
+                        var lastPanY = 0f
+                        var didPinchOrPan = false
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressedCount = event.changes.count { it.pressed }
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            val centroid = event.calculateCentroid(useCurrent = true)
+
+                            if (pressedCount >= 2 || scaleAnim.value > 1.02f) {
+                                didPinchOrPan = true
+                                val currentScale = scaleAnim.value
+                                val nextScale = (currentScale * zoomChange).coerceIn(0.78f, 4.8f)
+                                val scaleRatio = if (currentScale > 0.01f) nextScale / currentScale else 1f
+                                val centerX = vpW / 2f
+                                val centerY = vpH / 2f
+                                val rawX = if (pressedCount >= 2 && centroid.isSpecified) {
+                                    (offsetXAnim.value + (centerX - centroid.x)) * scaleRatio - (centerX - centroid.x) + panChange.x
+                                } else {
+                                    offsetXAnim.value + panChange.x
+                                }
+                                val rawY = if (pressedCount >= 2 && centroid.isSpecified) {
+                                    (offsetYAnim.value + (centerY - centroid.y)) * scaleRatio - (centerY - centroid.y) + panChange.y
+                                } else {
+                                    offsetYAnim.value + panChange.y
+                                }
+                                val softClamped = if (nextScale <= 1.02f) {
+                                    Offset(rawX * 0.35f, rawY * 0.35f)
+                                } else {
+                                    Offset(rawX, rawY)
+                                }
+                                scope.launch {
+                                    scaleAnim.snapTo(nextScale)
+                                    offsetXAnim.snapTo(softClamped.x)
+                                    offsetYAnim.snapTo(softClamped.y)
+                                }
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            } else if (pressedCount == 1) {
+                                val isVerticalDown = panChange.y > 0f && abs(panChange.y) > abs(panChange.x) * 1.15f
+                                if (pullingDown || isVerticalDown) {
+                                    pullingDown = true
+                                    lastPanY = panChange.y
+                                    val nextDragX = dragXAnim.value + panChange.x
+                                    val nextDragY = (dragYAnim.value + panChange.y).coerceAtLeast(0f)
+                                    scope.launch {
+                                        dragXAnim.snapTo(nextDragX)
+                                        dragYAnim.snapTo(nextDragY)
+                                    }
+                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+
+                        if (didPinchOrPan) {
+                            val clampedScale = scaleAnim.value.coerceIn(1f, 4f)
+                            val clampedOffset = clampPanOffset(
+                                offset = Offset(offsetXAnim.value, offsetYAnim.value),
+                                scale = clampedScale,
+                                contentWidth = fitted.width,
+                                contentHeight = fitted.height,
+                                viewportWidth = vpW,
+                                viewportHeight = vpH,
+                            )
+                            val spec = spring<Float>(dampingRatio = 0.85f, stiffness = 420f)
+                            scope.launch {
+                                coroutineScope {
+                                    launch { scaleAnim.animateTo(clampedScale, spec) }
+                                    launch { offsetXAnim.animateTo(clampedOffset.x, spec) }
+                                    launch { offsetYAnim.animateTo(clampedOffset.y, spec) }
+                                }
+                            }
+                        }
+
+                        if (pullingDown) {
+                            val curDragY = dragYAnim.value
+                            val curDragX = dragXAnim.value
+                            if (curDragY > 160f || lastPanY > 24f) {
+                                onPullDismiss(
+                                    Offset(curDragX, curDragY),
+                                    computeDragDismissScale(curDragY, vpH),
+                                    computeDragBackdropAlpha(curDragY, vpH),
+                                )
+                            } else {
+                                val spec = spring<Float>(dampingRatio = 0.82f, stiffness = 420f)
+                                scope.launch {
+                                    coroutineScope {
+                                        launch { dragXAnim.animateTo(0f, spec) }
+                                        launch { dragYAnim.animateTo(0f, spec) }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val effectiveScale = scaleAnim.value * pullScale
+                        scaleX = effectiveScale
+                        scaleY = effectiveScale
+                        translationX = offsetXAnim.value + dragXAnim.value
+                        translationY = offsetYAnim.value + dragYAnim.value
+                    },
+            ) {
+                if (!highResLoaded) {
+                    if (previewBmp != null && !previewBmp.isRecycled) {
+                        Image(
+                            bitmap = previewBmp.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else if (thumbUrl.isNotBlank() && thumbUrl != imageUrl) {
+                        AsyncImage(
+                            model = thumbUrl,
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            onSuccess = { state ->
+                                val s = state.painter.intrinsicSize
+                                if (s.isSpecified && s.width > 0f && s.height > 0f) {
+                                    val ratio = s.width / s.height
+                                    imageAspectRatio = ratio
+                                    onIntrinsicAspectRatio(ratio)
+                                    registry?.recordAspectRatio(transitionKey, ratio)
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+                androidx.compose.runtime.key(retryNonce) {
+                    AsyncImage(
+                        model = imageUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        onLoading = {
+                            isLoadingHighRes = true
+                            loadFailed = false
+                        },
+                        onSuccess = { state ->
+                            isLoadingHighRes = false
+                            highResLoaded = true
+                            loadFailed = false
+                            onLoadedBitmap((state.result.image as? BitmapImage)?.bitmap)
+                            val s = state.painter.intrinsicSize
+                            if (s.isSpecified && s.width > 0f && s.height > 0f) {
+                                val ratio = s.width / s.height
+                                imageAspectRatio = ratio
+                                onIntrinsicAspectRatio(ratio)
+                                registry?.recordAspectRatio(transitionKey, ratio)
+                            }
+                        },
+                        onError = {
+                            isLoadingHighRes = false
+                            loadFailed = true
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showLoadingIndicator && isOverlayOpen && dragYAnim.value <= 2f,
+                enter = fadeIn(tween(150, easing = FolioEaseOut)),
+                exit = fadeOut(tween(120, easing = FolioEaseOut)),
+            ) {
+                GalleryLoadingPill()
+            }
+
+            if (loadFailed && !highResLoaded && isOverlayOpen) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color(0xB8131317))
+                        .border(0.75.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                        .clickable {
+                            loadFailed = false
+                            isLoadingHighRes = true
+                            retryNonce++
+                        }
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                ) {
+                    Text(
+                        text = "图片加载失败 · 点按重试",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GalleryLoadingPill() {
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(Color(0xA6131317))
+            .border(0.75.dp, Color.White.copy(alpha = 0.16f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        CircularProgressIndicator(
+            color = Color.White,
+            strokeWidth = 2.dp,
+            modifier = Modifier.size(20.dp),
         )
     }
 }
@@ -755,16 +1324,22 @@ private fun LivePhotoGalleryPage(
     item: WeiboMediaItem,
     imageQualityTier: Int,
     isCurrentPage: Boolean,
+    isOverlayOpen: Boolean,
     okHttpClient: OkHttpClient,
+    onIntrinsicAspectRatio: (Float) -> Unit,
+    onLoadedBitmap: (Bitmap?) -> Unit = {},
     onScaleChanged: (Float) -> Unit,
-    onDismissProgress: (Float) -> Unit,
-    onPullDismiss: () -> Unit,
+    onDismissProgress: (progress: Float, backdropAlpha: Float) -> Unit,
+    onPullDismiss: (dragOffset: Offset, dragScale: Float, backdropAlpha: Float) -> Unit,
     onTap: () -> Unit,
     onLongPress: () -> Unit,
 ) {
     val context = LocalContext.current
     var isPlayingLive by remember(item.id) { mutableStateOf(false) }
     var isMuted by remember(item.id) { mutableStateOf(false) }
+    var isBufferingLive by remember(item.id) { mutableStateOf(false) }
+    var hasRenderedLiveFirstFrame by remember(item.id) { mutableStateOf(false) }
+    var showLiveLoadingSpinner by remember(item.id) { mutableStateOf(false) }
 
     val exoPlayer = remember(item.id, item.videoUrl) {
         if (!item.videoUrl.isNullOrBlank()) {
@@ -778,17 +1353,39 @@ private fun LivePhotoGalleryPage(
                     addListener(
                         object : Player.Listener {
                             override fun onPlaybackStateChanged(playbackState: Int) {
-                                if (playbackState == Player.STATE_ENDED) {
-                                    isPlayingLive = false
-                                    seekTo(0)
-                                    playWhenReady = false
+                                when (playbackState) {
+                                    Player.STATE_BUFFERING -> isBufferingLive = true
+                                    Player.STATE_READY -> isBufferingLive = false
+                                    Player.STATE_ENDED -> {
+                                        isBufferingLive = false
+                                        isPlayingLive = false
+                                        seekTo(0)
+                                        playWhenReady = false
+                                    }
+                                    Player.STATE_IDLE -> isBufferingLive = false
                                 }
+                            }
+
+                            override fun onRenderedFirstFrame() {
+                                hasRenderedLiveFirstFrame = true
+                                isBufferingLive = false
                             }
                         },
                     )
                 }
         } else {
             null
+        }
+    }
+
+    LaunchedEffect(isPlayingLive, isBufferingLive, hasRenderedLiveFirstFrame) {
+        if (isPlayingLive && (isBufferingLive || !hasRenderedLiveFirstFrame)) {
+            delay(120L)
+            if (isPlayingLive && (isBufferingLive || !hasRenderedLiveFirstFrame)) {
+                showLiveLoadingSpinner = true
+            }
+        } else {
+            showLiveLoadingSpinner = false
         }
     }
 
@@ -814,10 +1411,21 @@ private fun LivePhotoGalleryPage(
         ZoomableImagePage(
             item = item,
             imageUrl = item.imageUrlForTier(imageQualityTier),
+            isOverlayOpen = isOverlayOpen,
+            onIntrinsicAspectRatio = onIntrinsicAspectRatio,
+            onLoadedBitmap = onLoadedBitmap,
             onScaleChanged = onScaleChanged,
             onDismissProgress = onDismissProgress,
-            onPullDismiss = onPullDismiss,
-            onTap = onTap,
+            onPullDismiss = { off, sc, alpha ->
+                isPlayingLive = false
+                exoPlayer?.pause()
+                onPullDismiss(off, sc, alpha)
+            },
+            onTap = {
+                isPlayingLive = false
+                exoPlayer?.pause()
+                onTap()
+            },
             onLongPress = onLongPress,
         )
 
@@ -837,6 +1445,9 @@ private fun LivePhotoGalleryPage(
                 update = { view -> view.player = exoPlayer },
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = if (hasRenderedLiveFirstFrame) 1f else 0f
+                    }
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onTap = {
@@ -850,7 +1461,17 @@ private fun LivePhotoGalleryPage(
             )
         }
 
+        AnimatedVisibility(
+            visible = showLiveLoadingSpinner && isOverlayOpen,
+            enter = fadeIn(tween(150, easing = FolioEaseOut)),
+            exit = fadeOut(tween(120, easing = FolioEaseOut)),
+            modifier = Modifier.align(Alignment.Center),
+        ) {
+            GalleryLoadingPill()
+        }
+
         if (!item.videoUrl.isNullOrBlank()) {
+            val isLiveLoadingNow = isPlayingLive && (isBufferingLive || !hasRenderedLiveFirstFrame)
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -883,14 +1504,26 @@ private fun LivePhotoGalleryPage(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MotionPhotosOn,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        if (isLiveLoadingNow) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.MotionPhotosOn,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                         Text(
-                            text = if (isPlayingLive) "实况播放中 · 点按停止" else "LIVE · 点按播放实况",
+                            text = when {
+                                isLiveLoadingNow -> "加载实况中..."
+                                isPlayingLive -> "实况播放中 · 点按停止"
+                                else -> "LIVE · 点按播放实况"
+                            },
                             color = Color.White,
                             style = MaterialTheme.typography.labelLarge,
                         )
@@ -979,13 +1612,15 @@ private suspend fun saveMediaItem(
     okHttpClient: OkHttpClient,
     item: WeiboMediaItem,
     forceStaticImage: Boolean = false,
-): Result<String> {
+): Result<MediaSaveOutcome> {
     return when {
         item.type == WeiboMediaType.VIDEO && !item.videoUrl.isNullOrBlank() ->
             MediaStoreSaver.saveVideoToGallery(context, okHttpClient, item.videoUrl!!)
+                .map { MediaSaveOutcome.Saved(it) }
         item.type == WeiboMediaType.LIVE_PHOTO && !forceStaticImage && !item.videoUrl.isNullOrBlank() ->
             MediaStoreSaver.saveVideoToGallery(context, okHttpClient, item.videoUrl!!, "Folio_Live")
-        else -> MediaStoreSaver.saveOriginalImageToGallery(
+                .map { MediaSaveOutcome.Saved(it) }
+        else -> MediaStoreSaver.saveOriginalImageWithOutcome(
             context = context,
             okHttpClient = okHttpClient,
             item = item,

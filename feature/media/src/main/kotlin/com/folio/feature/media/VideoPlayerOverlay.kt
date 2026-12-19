@@ -6,13 +6,17 @@ import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.media.AudioManager
+import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,6 +55,7 @@ import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -75,10 +80,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -103,17 +114,30 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import coil3.compose.AsyncImage
 import com.folio.core.network.VideoQualityOption
 import com.folio.core.network.VideoSubtitleTrack
 import com.folio.core.ui.FolioDesign
 import com.folio.core.ui.FolioEaseOut
 import com.folio.core.ui.FolioSheetHandle
+import com.folio.core.ui.LocalMediaTransitionRegistry
+import com.folio.core.ui.MediaSourceBounds
+import com.folio.core.ui.computeClosingBackdropAlpha
+import com.folio.core.ui.computeFittedRect
+import com.folio.core.ui.lerpBounds
 import com.folio.core.ui.rememberFolioHaptics
+import com.folio.core.ui.resolveVideoAspectRatio
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.util.Locale
 import kotlin.math.roundToInt
+
+private enum class VideoTransitionPhase {
+    OPENING,
+    OPEN,
+    CLOSING,
+}
 
 /**
  * Fullscreen Media3 ExoPlayer video player supporting:
@@ -131,21 +155,42 @@ fun VideoPlayerOverlay(
     videoQualities: List<VideoQualityOption> = emptyList(),
     videoSubtitles: List<VideoSubtitleTrack> = emptyList(),
     videoKey: String = videoUrl,
+    posterUrl: String = "",
+    initialAspectRatio: Float = 0f,
+    skipOpenTransition: Boolean = false,
     title: String = "",
     okHttpClient: OkHttpClient,
     videoPipBridge: VideoPipBridge,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val activity = remember(context) { context.findActivity() }
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
     val scope = rememberCoroutineScope()
     val haptics = rememberFolioHaptics()
+    val registry = LocalMediaTransitionRegistry.current
     val snackbarHostState = remember { SnackbarHostState() }
     val isInPipMode by videoPipBridge.isInPipMode.collectAsStateWithLifecycle()
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    var transitionPhase by remember(videoKey) {
+        mutableStateOf(if (skipOpenTransition) VideoTransitionPhase.OPEN else VideoTransitionPhase.OPENING)
+    }
+    val openProgress = remember(videoKey) { Animatable(if (skipOpenTransition) 1f else 0f) }
+    val closeProgress = remember(videoKey) { Animatable(0f) }
+    var openSourceBounds by remember(videoKey) { mutableStateOf<MediaSourceBounds?>(null) }
+    var closeStartBounds by remember(videoKey) { mutableStateOf<MediaSourceBounds?>(null) }
+    var closeTargetBounds by remember(videoKey) { mutableStateOf<MediaSourceBounds?>(null) }
+    var closeStartBackdropAlpha by remember(videoKey) { mutableFloatStateOf(1f) }
+    var rootOffset by remember { mutableStateOf(Offset.Zero) }
+    var viewportWidthPx by remember { mutableFloatStateOf(0f) }
+    var viewportHeightPx by remember { mutableFloatStateOf(0f) }
+    var hasRenderedFirstFrame by remember(videoKey) { mutableStateOf(false) }
+    var isBuffering by remember(videoKey) { mutableStateOf(true) }
+    var showBufferingSpinner by remember(videoKey) { mutableStateOf(false) }
 
     val effectiveQualities = remember(videoUrl, videoQualities) {
         if (videoQualities.isNotEmpty()) {
@@ -181,8 +226,22 @@ fun VideoPlayerOverlay(
     var subtitleCues by remember(videoKey) { mutableStateOf<List<SubtitleCue>>(emptyList()) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var currentPosMs by remember { mutableLongStateOf(0L) }
-    var aspectWidth by remember { mutableIntStateOf(16) }
-    var aspectHeight by remember { mutableIntStateOf(9) }
+    var decodedVideoWidth by remember(videoKey) { mutableIntStateOf(0) }
+    var decodedVideoHeight by remember(videoKey) { mutableIntStateOf(0) }
+    val previewBmp = remember(videoKey) { registry?.lookupPreviewBitmap(videoKey) }
+
+    fun currentVideoAspectRatio(boundsOverride: MediaSourceBounds? = openSourceBounds): Float {
+        val livePreview = previewBmp?.takeUnless { it.isRecycled }
+        return resolveVideoAspectRatio(
+            videoWidth = decodedVideoWidth,
+            videoHeight = decodedVideoHeight,
+            initialAspectRatio = initialAspectRatio,
+            recordedAspectRatio = registry?.lookupAspectRatio(videoKey),
+            previewBitmapWidth = livePreview?.width ?: 0,
+            previewBitmapHeight = livePreview?.height ?: 0,
+            sourceBounds = boundsOverride,
+        )
+    }
 
     var hudLabel by remember { mutableStateOf<String?>(null) }
     var hudIcon by remember { mutableStateOf<ImageVector>(Icons.Rounded.BrightnessMedium) }
@@ -269,13 +328,19 @@ fun VideoPlayerOverlay(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                isBuffering = playbackState == Player.STATE_BUFFERING
             }
 
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
-                    aspectWidth = videoSize.width
-                    aspectHeight = videoSize.height
+                    decodedVideoWidth = videoSize.width
+                    decodedVideoHeight = videoSize.height
                 }
+            }
+
+            override fun onRenderedFirstFrame() {
+                hasRenderedFirstFrame = true
+                isBuffering = false
             }
         }
         exoPlayer.addListener(listener)
@@ -293,6 +358,17 @@ fun VideoPlayerOverlay(
             currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             durationMs = exoPlayer.duration.coerceAtLeast(0L)
             delay(pollDelayMs)
+        }
+    }
+
+    LaunchedEffect(transitionPhase, isInPipMode, isBuffering, hasRenderedFirstFrame) {
+        if (transitionPhase == VideoTransitionPhase.OPEN && !isInPipMode && (isBuffering || !hasRenderedFirstFrame)) {
+            delay(150L)
+            if (transitionPhase == VideoTransitionPhase.OPEN && !isInPipMode && (isBuffering || !hasRenderedFirstFrame)) {
+                showBufferingSpinner = true
+            }
+        } else {
+            showBufferingSpinner = false
         }
     }
 
@@ -324,33 +400,221 @@ fun VideoPlayerOverlay(
         }
     }
 
-    BackHandler(enabled = !isInPipMode) { onDismiss() }
+    fun requestAnimatedClose() {
+        if (transitionPhase == VideoTransitionPhase.CLOSING) return
+        showControls = false
+        showSpeedMenu = false
+        showQualityMenu = false
+        showSubtitleMenu = false
+        exoPlayer.pause()
+
+        val fitted = computeFittedRect(viewportWidthPx, viewportHeightPx, currentVideoAspectRatio())
+        if (transitionPhase == VideoTransitionPhase.OPENING && openSourceBounds != null) {
+            val openFraction = openProgress.value.coerceIn(0f, 1f)
+            closeStartBounds = lerpBounds(openSourceBounds!!, fitted, openFraction)
+            closeStartBackdropAlpha = openFraction
+        } else {
+            closeStartBounds = fitted
+            closeStartBackdropAlpha = 1f
+        }
+
+        val canSharedClose = !isInPipMode && !isLandscape && viewportWidthPx > 0f && viewportHeightPx > 0f
+        closeTargetBounds = if (canSharedClose) {
+            registry?.lookupVisibleBounds(
+                key = videoKey,
+                viewportWidthPx = viewportWidthPx,
+                viewportHeightPx = viewportHeightPx,
+                rootOffsetX = rootOffset.x,
+                rootOffsetY = rootOffset.y,
+            )
+        } else {
+            null
+        }
+        if (closeTargetBounds != null) {
+            registry?.hiddenKey = videoKey
+        } else {
+            registry?.clearHiddenIfMatches(videoKey)
+        }
+        transitionPhase = VideoTransitionPhase.CLOSING
+    }
+
+    DisposableEffect(registry, videoKey) {
+        onDispose {
+            registry?.clearHiddenIfMatches(videoKey)
+        }
+    }
+
+    LaunchedEffect(videoKey) {
+        if (skipOpenTransition) {
+            transitionPhase = VideoTransitionPhase.OPEN
+            openProgress.snapTo(1f)
+            return@LaunchedEffect
+        }
+        val canSharedOpen = !isInPipMode && !isLandscape && viewportWidthPx > 0f && viewportHeightPx > 0f
+        val found = if (canSharedOpen) {
+            registry?.lookupVisibleBounds(
+                key = videoKey,
+                viewportWidthPx = viewportWidthPx,
+                viewportHeightPx = viewportHeightPx,
+                rootOffsetX = rootOffset.x,
+                rootOffsetY = rootOffset.y,
+            )
+        } else {
+            null
+        }
+        openSourceBounds = found
+        if (found != null) {
+            registry?.hiddenKey = videoKey
+            openProgress.snapTo(0f)
+            openProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.86f,
+                    stiffness = 380f,
+                ),
+            )
+        } else {
+            openProgress.snapTo(0f)
+            openProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 200, easing = FolioEaseOut),
+            )
+        }
+        if (transitionPhase == VideoTransitionPhase.OPENING) {
+            transitionPhase = VideoTransitionPhase.OPEN
+        }
+    }
+
+    LaunchedEffect(transitionPhase) {
+        if (transitionPhase == VideoTransitionPhase.CLOSING) {
+            closeProgress.snapTo(0f)
+            if (closeTargetBounds != null) {
+                closeProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = 0.88f,
+                        stiffness = 420f,
+                    ),
+                )
+            } else {
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                closeProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 180, easing = FolioEaseOut),
+                )
+            }
+            registry?.clearHiddenIfMatches(videoKey)
+            onDismiss()
+        }
+    }
+
+    BackHandler(enabled = !isInPipMode) { requestAnimatedClose() }
+
+    val backdropAlpha = when {
+        isInPipMode -> 1f
+        transitionPhase == VideoTransitionPhase.OPENING -> openProgress.value.coerceIn(0f, 1f)
+        transitionPhase == VideoTransitionPhase.CLOSING -> computeClosingBackdropAlpha(closeStartBackdropAlpha, closeProgress.value)
+        else -> 1f
+    }
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .onGloballyPositioned { coords ->
+                rootOffset = coords.positionInWindow()
+                viewportWidthPx = coords.size.width.toFloat()
+                viewportHeightPx = coords.size.height.toFloat()
+            }
+            .background(Color.Black.copy(alpha = backdropAlpha)),
     ) {
         val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val heightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        viewportWidthPx = widthPx
+        viewportHeightPx = heightPx
 
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    useController = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                    )
-                    player = exoPlayer
-                }
-            },
-            update = { view -> view.player = exoPlayer },
-            modifier = Modifier
+        val syncOpenBounds = remember(videoKey, constraints.maxWidth, constraints.maxHeight, rootOffset, isInPipMode, isLandscape) {
+            if (!skipOpenTransition && !isInPipMode && !isLandscape) {
+                registry?.lookupVisibleBounds(
+                    key = videoKey,
+                    viewportWidthPx = widthPx,
+                    viewportHeightPx = heightPx,
+                    rootOffsetX = rootOffset.x,
+                    rootOffsetY = rootOffset.y,
+                )
+            } else {
+                null
+            }
+        }
+        val activeOpenBounds = openSourceBounds ?: syncOpenBounds
+        val currentAspect = currentVideoAspectRatio(activeOpenBounds)
+        val fittedRect = computeFittedRect(widthPx, heightPx, currentAspect)
+
+        val sharedOpening = !isInPipMode && transitionPhase == VideoTransitionPhase.OPENING && activeOpenBounds != null
+        val sharedClosing = !isInPipMode && transitionPhase == VideoTransitionPhase.CLOSING && closeTargetBounds != null
+        val fallbackClosing = !isInPipMode && transitionPhase == VideoTransitionPhase.CLOSING && closeTargetBounds == null
+        val fallbackOpening = !isInPipMode && transitionPhase == VideoTransitionPhase.OPENING && activeOpenBounds == null
+
+        val activeFrameRect: MediaSourceBounds? = when {
+            sharedOpening -> lerpBounds(activeOpenBounds!!, fittedRect, openProgress.value.coerceIn(0f, 1.04f))
+            sharedClosing -> lerpBounds(closeStartBounds ?: fittedRect, closeTargetBounds!!, closeProgress.value.coerceIn(0f, 1.04f))
+            else -> null
+        }
+
+        val playerContainerModifier = if (activeFrameRect != null) {
+            val cornerDp = with(density) { activeFrameRect.cornerRadiusPx.toDp() }
+            val wDp = with(density) { activeFrameRect.width.toDp() }
+            val hDp = with(density) { activeFrameRect.height.toDp() }
+            Modifier
+                .offset { IntOffset(activeFrameRect.left.roundToInt(), activeFrameRect.top.roundToInt()) }
+                .size(wDp, hDp)
+                .clip(RoundedCornerShape(cornerDp))
+        } else {
+            val s = when {
+                fallbackOpening -> 0.92f + 0.08f * openProgress.value
+                fallbackClosing -> 1f - 0.14f * closeProgress.value
+                else -> 1f
+            }
+            val a = when {
+                fallbackOpening -> openProgress.value.coerceIn(0f, 1f)
+                fallbackClosing -> (1f - closeProgress.value).coerceIn(0f, 1f)
+                else -> 1f
+            }
+            Modifier
                 .fillMaxSize()
-                .then(
-                    if (!isInPipMode) {
+                .graphicsLayer {
+                    scaleX = s
+                    scaleY = s
+                    alpha = a
+                }
+        }
+
+        Box(modifier = playerContainerModifier) {
+            AndroidView(
+                factory = { ctx ->
+                    val view = LayoutInflater.from(ctx)
+                        .inflate(R.layout.folio_texture_player_view, null, false) as PlayerView
+                    view.apply {
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        player = exoPlayer
+                    }
+                },
+                update = { view ->
+                    view.player = exoPlayer
+                    view.resizeMode = if (activeFrameRect != null) {
+                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    } else {
+                        AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (!isInPipMode && transitionPhase == VideoTransitionPhase.OPEN) {
                         Modifier
                             .pointerInput(exoPlayer) {
                                 detectTapGestures(
@@ -459,7 +723,26 @@ fun VideoPlayerOverlay(
                         Modifier
                     },
                 ),
-        )
+            )
+
+            if (!hasRenderedFirstFrame) {
+                if (previewBmp != null && !previewBmp.isRecycled) {
+                    Image(
+                        bitmap = previewBmp.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = if (activeFrameRect != null) ContentScale.Crop else ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else if (posterUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = posterUrl,
+                        contentDescription = null,
+                        contentScale = if (activeFrameRect != null) ContentScale.Crop else ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
 
         val activeCueText = remember(subtitleCues, currentPosMs, activeSubtitleTrack) {
             if (activeSubtitleTrack == null) {
@@ -468,7 +751,7 @@ fun VideoPlayerOverlay(
                 ExternalSubtitleLoader.activeSubtitleText(subtitleCues, currentPosMs)
             }
         }
-        if (!activeCueText.isNullOrBlank()) {
+        if (!activeCueText.isNullOrBlank() && transitionPhase == VideoTransitionPhase.OPEN) {
             val subtitleBottomPadding = when {
                 isInPipMode -> 10.dp
                 showControls -> 128.dp
@@ -494,7 +777,7 @@ fun VideoPlayerOverlay(
             }
         }
 
-        if (!isInPipMode) {
+        if (!isInPipMode && transitionPhase == VideoTransitionPhase.OPEN) {
             if (isLongPressBoosting) {
                 Row(
                     modifier = Modifier
@@ -521,6 +804,29 @@ fun VideoPlayerOverlay(
                             fontWeight = FontWeight.SemiBold,
                             fontFeatureSettings = "tnum",
                         ),
+                    )
+                }
+            }
+
+            // Center Buffering Indicator (subtle Braun OLED Dark Capsule)
+            AnimatedVisibility(
+                visible = showBufferingSpinner && hudLabel == null,
+                enter = fadeIn(tween(150, easing = FolioEaseOut)),
+                exit = fadeOut(tween(120, easing = FolioEaseOut)),
+                modifier = Modifier.align(Alignment.Center),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xA6131317))
+                        .border(0.75.dp, Color.White.copy(alpha = 0.16f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -579,7 +885,7 @@ fun VideoPlayerOverlay(
                                 .clip(CircleShape)
                                 .background(Color(0xA6131317))
                                 .border(0.75.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                                .clickable(onClick = onDismiss),
+                                .clickable(onClick = { requestAnimatedClose() }),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -754,7 +1060,18 @@ fun VideoPlayerOverlay(
                                 contentDescription = "开启画中画小窗",
                                 onClick = {
                                     haptics.tick()
-                                    videoPipBridge.requestEnterPip(aspectWidth, aspectHeight)
+                                    val pipAspect = currentVideoAspectRatio()
+                                    val pipW = if (decodedVideoWidth > 0 && decodedVideoHeight > 0) {
+                                        decodedVideoWidth
+                                    } else {
+                                        (pipAspect * 1000f).roundToInt().coerceAtLeast(1)
+                                    }
+                                    val pipH = if (decodedVideoWidth > 0 && decodedVideoHeight > 0) {
+                                        decodedVideoHeight
+                                    } else {
+                                        1000
+                                    }
+                                    videoPipBridge.requestEnterPip(pipW, pipH)
                                 },
                             )
                         }

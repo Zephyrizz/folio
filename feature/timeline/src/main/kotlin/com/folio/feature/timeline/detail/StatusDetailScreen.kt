@@ -73,6 +73,7 @@ import kotlinx.coroutines.flow.filter
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -81,6 +82,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.BitmapImage
 import coil3.compose.AsyncImage
 import com.folio.core.network.StatusDetailTab
 import com.folio.core.network.WeiboComment
@@ -90,11 +92,14 @@ import com.folio.core.network.WeiboTimeFormatter
 import com.folio.core.network.WeiboUser
 import com.folio.core.ui.FolioDesign
 import com.folio.core.ui.FolioHairlineDivider
+import com.folio.core.ui.LocalMediaTransitionRegistry
 import com.folio.core.ui.StatusMediaSection
 import com.folio.core.ui.WeiboRichText
 import com.folio.core.ui.rememberFolioHaptics
 import com.folio.core.ui.folioHorizontalTabSwipe
+import com.folio.core.ui.folioMediaTransitionAnchor
 import com.folio.core.ui.folioRecessedWell
+import com.folio.core.ui.mediaTransitionKey
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -1318,14 +1323,28 @@ private fun CommentRowItem(
             }
 
             comment.picItem?.let { pic ->
+                val picKey = mediaTransitionKey(pic.id, pic.thumbnailUrl)
+                val transitionRegistry = LocalMediaTransitionRegistry.current
                 AsyncImage(
                     model = pic.thumbnailUrl.ifBlank { pic.largeUrl },
                     contentDescription = "评论配图",
                     contentScale = ContentScale.Crop,
+                    onSuccess = { imgState ->
+                        val bmp = (imgState.result.image as? BitmapImage)?.bitmap
+                        transitionRegistry?.recordPreviewBitmap(picKey, bmp)
+                        val s = imgState.painter.intrinsicSize
+                        if (s.isSpecified && s.width > 0f && s.height > 0f) {
+                            transitionRegistry?.recordAspectRatio(picKey, s.width / s.height)
+                        }
+                    },
                     modifier = Modifier
                         .padding(top = 4.dp)
                         .widthIn(min = 96.dp, max = 180.dp)
                         .heightIn(min = 90.dp, max = 160.dp)
+                        .folioMediaTransitionAnchor(
+                            key = picKey,
+                            cornerRadiusDp = 8.dp,
+                        )
                         .clip(RoundedCornerShape(8.dp))
                         .clickable { onOpenPic(pic) },
                 )

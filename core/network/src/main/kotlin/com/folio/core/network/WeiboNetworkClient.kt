@@ -1872,6 +1872,42 @@ class WeiboNetworkClient(
         )
     }
 
+    suspend fun deleteDmConversation(
+        peerUid: String,
+        isStranger: Boolean = false,
+    ): NetworkResult<Unit> {
+        return executeGuarded(
+            allowRiskRetry = false,
+            notifyOnExpired = false,
+            call = {
+                if (isStranger) {
+                    chatApi.deleteStrangerConversation(uid = peerUid)
+                } else {
+                    chatApi.deleteConversation(uid = peerUid)
+                }
+            },
+            parser = { _, _ -> Unit },
+        )
+    }
+
+    suspend fun setDmUserBlocked(
+        peerUid: String,
+        block: Boolean,
+    ): NetworkResult<Boolean> {
+        return executeGuarded(
+            allowRiskRetry = false,
+            notifyOnExpired = false,
+            call = {
+                if (block) {
+                    chatApi.blockDirectMessageUser(uids = peerUid)
+                } else {
+                    chatApi.unblockDirectMessageUser(uids = peerUid)
+                }
+            },
+            parser = { _, _ -> block },
+        )
+    }
+
     suspend fun fetchMessageNotices(
         category: MessageCategory,
         page: Int = 1,
@@ -2488,15 +2524,8 @@ class WeiboNetworkClient(
     }
 
     suspend fun fetchFavorites(page: Int = 1): NetworkResult<TimelinePageResult> {
-        val ajaxRes = executeGuarded(
-            call = { webAjaxApi.getFavorites(page = page) },
-            parser = { root, _ -> WeiboJsonParser.parseFavoritesPage(root, page) },
-        )
-        if (ajaxRes is NetworkResult.Success && (ajaxRes.data.statuses.isNotEmpty() || page > 1)) {
-            return ajaxRes
-        }
         return executeGuarded(
-            call = { mobileApi.getFavorites(page = page) },
+            call = { webAjaxApi.getFavorites(page = page, withTotal = true) },
             parser = { root, _ -> WeiboJsonParser.parseFavoritesPage(root, page) },
         )
     }

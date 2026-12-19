@@ -79,6 +79,7 @@ fun MineTabContent(
     onOpenBlacklist: () -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onOpenSettings: () -> Unit,
+    onShowMessage: (String) -> Unit = {},
 ) {
     val tokens = FolioDesign.tokens
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -252,16 +253,23 @@ fun MineTabContent(
                 val systemDark = isSystemInDarkTheme()
                 val nightEffective = themeMode == ThemeMode.DARK ||
                     (themeMode == ThemeMode.SYSTEM && systemDark)
+                val toggleNightMode = {
+                    val next = nextThemeMode(themeMode, systemDark)
+                    onSetThemeMode(next)
+                    if (shouldNotifyNightModeFollowSystem(themeMode, systemDark)) {
+                        onShowMessage("夜间模式已跟随系统开启")
+                    }
+                }
                 FolioGroupedCard {
                     FolioGroupedRow(
                         title = "夜间模式",
                         leadingIcon = Icons.Rounded.DarkMode,
                         showChevron = false,
-                        onClick = { onSetThemeMode(nextThemeMode(themeMode, systemDark)) },
+                        onClick = toggleNightMode,
                         trailingContent = {
                             FolioSwitch(
                                 checked = nightEffective,
-                                onCheckedChange = { onSetThemeMode(nextThemeMode(themeMode, systemDark)) },
+                                onCheckedChange = { toggleNightMode() },
                             )
                         },
                     )
@@ -368,4 +376,8 @@ internal fun nextThemeMode(current: ThemeMode, systemDark: Boolean): ThemeMode {
         systemDark -> ThemeMode.SYSTEM
         else -> ThemeMode.DARK
     }
+}
+
+internal fun shouldNotifyNightModeFollowSystem(current: ThemeMode, systemDark: Boolean): Boolean {
+    return nextThemeMode(current, systemDark) == ThemeMode.SYSTEM
 }

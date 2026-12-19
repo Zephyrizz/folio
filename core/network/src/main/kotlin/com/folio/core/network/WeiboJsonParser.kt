@@ -802,6 +802,8 @@ object WeiboJsonParser {
                         thumbnailUrl = resolvedThumb,
                         largeUrl = resolvedThumb,
                         originalUrl = resolvedThumb,
+                        width = if (pageVideo.width > 0) pageVideo.width else replacedPic.width,
+                        height = if (pageVideo.height > 0) pageVideo.height else replacedPic.height,
                     )
                     hasPhoto = items.any { it.type == WeiboMediaType.IMAGE || it.type == WeiboMediaType.GIF }
                 } else {
@@ -1929,12 +1931,32 @@ object WeiboJsonParser {
             pageType == "11" ||
             pageInfo["media_info"] is JsonObject
         if (!isPageVideo) return null
+        val pagePicObj = pageInfo["page_pic"] as? JsonObject
         val thumb = ensureHttps(
-            (pageInfo["page_pic"] as? JsonObject)?.str("url")
+            pagePicObj?.str("url")
                 ?: pageInfo.str("page_pic")
                 ?: "",
         )
         val mediaInfo = pageInfo["media_info"] as? JsonObject
+        val picInfoObj = pageInfo["pic_info"] as? JsonObject
+        val picCandidate = (picInfoObj?.get("pic_big") as? JsonObject)
+            ?: (picInfoObj?.get("pic_middle") as? JsonObject)
+            ?: (picInfoObj?.get("pic_small") as? JsonObject)
+        val firstPlayInfo = (mediaInfo?.get("playback_list") as? JsonArray)
+            ?.firstOrNull()
+            ?.let { (it as? JsonObject)?.get("play_info") as? JsonObject }
+        val width = mediaInfo?.get("video_width")?.jsonPrimitive?.intOrNull
+            ?: mediaInfo?.get("width")?.jsonPrimitive?.intOrNull
+            ?: firstPlayInfo?.get("width")?.jsonPrimitive?.intOrNull
+            ?: pagePicObj?.get("width")?.jsonPrimitive?.intOrNull
+            ?: picCandidate?.get("width")?.jsonPrimitive?.intOrNull
+            ?: 0
+        val height = mediaInfo?.get("video_height")?.jsonPrimitive?.intOrNull
+            ?: mediaInfo?.get("height")?.jsonPrimitive?.intOrNull
+            ?: firstPlayInfo?.get("height")?.jsonPrimitive?.intOrNull
+            ?: pagePicObj?.get("height")?.jsonPrimitive?.intOrNull
+            ?: picCandidate?.get("height")?.jsonPrimitive?.intOrNull
+            ?: 0
         val urls = (pageInfo["urls"] as? JsonObject) ?: (mediaInfo?.get("urls") as? JsonObject)
         val bundle = extractVideoStreams(mediaInfo = mediaInfo, urls = urls, pageInfo = pageInfo)
         val videoUrl = bundle.qualities.firstOrNull { !it.label.contains("HEVC", ignoreCase = true) }?.url
@@ -1952,6 +1974,8 @@ object WeiboJsonParser {
             videoSubtitles = bundle.subtitles,
             videoObjectId = videoObjectId,
             durationText = formatDuration(mediaInfo?.get("duration")?.jsonPrimitive?.intOrNull),
+            width = width,
+            height = height,
         )
     }
 
@@ -3245,9 +3269,10 @@ object WeiboJsonParser {
     fun parseFavoritesPage(root: JsonObject, page: Int = 1): TimelinePageResult {
         val dataEl = root["data"]
         val dataObj = dataEl as? JsonObject
-        val arr = (dataEl as? JsonArray)
+        val arr = (dataObj?.get("status") as? JsonArray)
             ?: (dataObj?.get("list") as? JsonArray)
             ?: (dataObj?.get("favorites") as? JsonArray)
+            ?: (dataEl as? JsonArray)
             ?: (root["favorites"] as? JsonArray)
             ?: (root["statuses"] as? JsonArray)
         val statuses = arr?.mapNotNull { el ->
@@ -3256,9 +3281,17 @@ object WeiboJsonParser {
             parseStatus(inner)
         }?.distinctBy { it.mid }.orEmpty()
 
+        val totalPage = root["total_page"]?.jsonPrimitive?.intOrNull
+            ?: dataObj?.get("total_page")?.jsonPrimitive?.intOrNull
+        val countPerPage = root["count"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 } ?: 20
         val total = dataObj?.get("total_number")?.jsonPrimitive?.intOrNull
             ?: root["total_number"]?.jsonPrimitive?.intOrNull
-        val hasMore = statuses.isNotEmpty() && (total == null || statuses.size >= 10)
+        val hasMore = when {
+            statuses.isEmpty() -> false
+            totalPage != null -> page < totalPage
+            total != null -> page * countPerPage < total
+            else -> statuses.size >= 10
+        }
         return TimelinePageResult(
             statuses = statuses,
             nextMaxId = (page + 1).toString(),

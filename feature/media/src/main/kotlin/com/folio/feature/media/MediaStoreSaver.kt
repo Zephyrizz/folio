@@ -1,5 +1,6 @@
 package com.folio.feature.media
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -11,10 +12,16 @@ import androidx.core.content.FileProvider
 import com.folio.core.network.WeiboMediaItem
 import com.folio.core.network.WeiboMediaType
 import java.io.File
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+
+sealed interface MediaSaveOutcome {
+    data class Saved(val displayName: String) : MediaSaveOutcome
+    data class AlreadyExists(val displayName: String) : MediaSaveOutcome
+}
 
 /**
  * Saves images, GIFs, LivePhoto dynamic videos, videos, and long-image share cards
@@ -24,6 +31,8 @@ import okhttp3.Request
 object MediaStoreSaver {
 
     private const val MEDIA_FOLDER_NAME = "FolioMedia"
+    private const val SAVED_INDEX_PREFS = "folio_saved_media_index"
+    private val dmFidQueryRegex = Regex("""[?&]fid=([^&]+)""", RegexOption.IGNORE_CASE)
 
     private val sinaimgBucketRegex = Regex(
         """^(https?://[A-Za-z0-9.\-]*sinaimg\.cn/)(?:thumb\d+|thumbnail|bmiddle|small|square|mw\d+|orj\d+|large|oslarge|woriginal|wap\d+|crop\.[^/]+|middle|original|largest)/""",
@@ -67,28 +76,130 @@ object MediaStoreSaver {
         return candidates.toList()
     }
 
+    internal fun buildImageDedupKey(item: WeiboMediaItem): String {
+        fun normalizeHttps(raw: String): String {
+            val trimmed = raw.trim()
+            return when {
+                trimmed.startsWith("//") -> "https:$trimmed"
+                trimmed.startsWith("http://", ignoreCase = true) -> "https://${trimmed.substring(7)}"
+                else -> trimmed
+            }
+        }
+
+        val urls = listOf(item.originalUrl, item.largeUrl, item.thumbnailUrl)
+            .map(::normalizeHttps)
+            .filter { it.isNotBlank() }
+
+        val sinaimgSeed = urls.firstOrNull { sinaimgBucketRegex.containsMatchIn(it) }
+        if (sinaimgSeed != null) {
+            val filePart = sinaimgBucketRegex.replace(sinaimgSeed, "")
+                .substringBefore('?')
+                .substringBefore('#')
+                .trim()
+                .lowercase()
+            if (filePart.isNotBlank()) {
+                return "sinaimg:$filePart"
+            }
+        }
+
+        val dmSeed = urls.firstOrNull { it.contains("msget", ignoreCase = true) && dmFidQueryRegex.containsMatchIn(it) }
+        if (dmSeed != null) {
+            val fid = dmFidQueryRegex.find(dmSeed)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            if (fid.isNotBlank()) {
+                return "dm_fid:$fid"
+            }
+        }
+
+        val fallback = urls.firstOrNull()?.substringBefore('#')
+            ?: item.id.trim()
+        return "url:$fallback"
+    }
+
+    internal fun buildDeterministicImageFileName(bytes: ByteArray, ext: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        val hex16 = buildString(16) {
+            for (i in 0 until 8) {
+                val b = digest[i].toInt() and 0xFF
+                append("0123456789abcdef"[b ushr 4])
+                append("0123456789abcdef"[b and 0x0F])
+            }
+        }
+        val safeExt = ext.trim().lowercase().ifBlank { "jpg" }
+        return "Folio_$hex16.$safeExt"
+    }
+
+    suspend fun saveOriginalImageWithOutcome(
+        context: Context,
+        okHttpClient: OkHttpClient,
+        item: WeiboMediaItem,
+    ): Result<MediaSaveOutcome> = withContext(Dispatchers.IO) {
+        val candidates = buildOriginalImageCandidates(item)
+        if (candidates.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("图片地址为空"))
+        }
+
+        val prefs = context.applicationContext.getSharedPreferences(SAVED_INDEX_PREFS, Context.MODE_PRIVATE)
+        val dedupKey = buildImageDedupKey(item)
+        val indexedUri = prefs.getString(dedupKey, null)
+        if (!indexedUri.isNullOrBlank()) {
+            val existingName = isMediaUriStillPresent(context, indexedUri)
+            if (!existingName.isNullOrBlank()) {
+                return@withContext Result.success(MediaSaveOutcome.AlreadyExists(existingName))
+            } else {
+                prefs.edit().remove(dedupKey).apply()
+            }
+        }
+
+        val isGif = item.type == WeiboMediaType.GIF
+        var lastError: Throwable? = null
+        for (candidateUrl in candidates) {
+            try {
+                val bytes = downloadBytes(okHttpClient, candidateUrl, requireImage = true)
+                val ext = detectImageExtension(bytes = bytes, url = candidateUrl, isGifHint = isGif)
+                val mime = when (ext) {
+                    "gif" -> "image/gif"
+                    "png" -> "image/png"
+                    "webp" -> "image/webp"
+                    else -> "image/jpeg"
+                }
+                val displayName = buildDeterministicImageFileName(bytes = bytes, ext = ext)
+                val existingUri = findExistingImageByDisplayName(context, displayName)
+                if (existingUri != null) {
+                    prefs.edit().putString(dedupKey, existingUri.toString()).apply()
+                    return@withContext Result.success(MediaSaveOutcome.AlreadyExists(displayName))
+                }
+                val savedUri = insertMediaBytes(
+                    context = context,
+                    collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    relativePath = "${Environment.DIRECTORY_PICTURES}/$MEDIA_FOLDER_NAME",
+                    displayName = displayName,
+                    mimeType = mime,
+                    bytes = bytes,
+                )
+                prefs.edit().putString(dedupKey, savedUri.toString()).apply()
+                return@withContext Result.success(MediaSaveOutcome.Saved(displayName))
+            } catch (t: Throwable) {
+                lastError = t
+            }
+        }
+        Result.failure(lastError ?: IllegalStateException("保存失败"))
+    }
+
     suspend fun saveOriginalImageToGallery(
         context: Context,
         okHttpClient: OkHttpClient,
         item: WeiboMediaItem,
     ): Result<String> {
-        val candidates = buildOriginalImageCandidates(item)
-        if (candidates.isEmpty()) {
-            return Result.failure(IllegalArgumentException("图片地址为空"))
+        return saveOriginalImageWithOutcome(
+            context = context,
+            okHttpClient = okHttpClient,
+            item = item,
+        ).map { outcome ->
+            when (outcome) {
+                is MediaSaveOutcome.Saved -> outcome.displayName
+                is MediaSaveOutcome.AlreadyExists -> outcome.displayName
+            }
         }
-        val isGif = item.type == WeiboMediaType.GIF
-        var lastFailure: Result<String>? = null
-        for (candidateUrl in candidates) {
-            val res = saveImageToGallery(
-                context = context,
-                okHttpClient = okHttpClient,
-                url = candidateUrl,
-                isGif = isGif,
-            )
-            if (res.isSuccess) return res
-            lastFailure = res
-        }
-        return lastFailure ?: Result.failure(IllegalStateException("保存失败"))
     }
 
     suspend fun saveImageToGallery(
@@ -251,6 +362,60 @@ object MediaStoreSaver {
             url.substringBefore('?').endsWith(".webp", ignoreCase = true) -> "webp"
             else -> "jpg"
         }
+    }
+
+    private fun isMediaUriStillPresent(context: Context, uriString: String): String? {
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
+        val projection = arrayOf(MediaStore.MediaColumns.DISPLAY_NAME)
+        val selectionParts = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            selectionParts += "${MediaStore.MediaColumns.IS_PENDING} = 0"
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            selectionParts += "${MediaStore.MediaColumns.IS_TRASHED} = 0"
+        }
+        val selection = selectionParts.joinToString(" AND ").ifBlank { null }
+        return runCatching {
+            context.contentResolver.query(uri, projection, selection, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    cursor.getString(0)?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun findExistingImageByDisplayName(context: Context, displayName: String): Uri? {
+        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(MediaStore.Images.Media._ID)
+        val selectionParts = mutableListOf("${MediaStore.Images.Media.DISPLAY_NAME} = ?")
+        val selectionArgs = mutableListOf(displayName)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            selectionParts += "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?"
+            selectionArgs += "${Environment.DIRECTORY_PICTURES}/$MEDIA_FOLDER_NAME%"
+            selectionParts += "${MediaStore.Images.Media.IS_PENDING} = 0"
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            selectionParts += "${MediaStore.Images.Media.IS_TRASHED} = 0"
+        }
+        val selection = selectionParts.joinToString(" AND ")
+        return runCatching {
+            context.contentResolver.query(
+                collection,
+                projection,
+                selection,
+                selectionArgs.toTypedArray(),
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val id = cursor.getLong(0)
+                    ContentUris.withAppendedId(collection, id)
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
     }
 
     private fun insertMediaBytes(

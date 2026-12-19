@@ -72,6 +72,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
@@ -85,6 +86,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import coil3.BitmapImage
 import coil3.compose.AsyncImage
 import com.folio.core.network.DirectMessageItem
 import com.folio.core.network.DirectMessageMediaKind
@@ -93,6 +95,9 @@ import com.folio.core.network.WeiboEmojiRegistry
 import com.folio.core.network.WeiboMediaItem
 import com.folio.core.network.WeiboMediaType
 import com.folio.core.network.WeiboTimeFormatter
+import com.folio.core.ui.LocalMediaTransitionRegistry
+import com.folio.core.ui.folioMediaTransitionAnchor
+import com.folio.core.ui.mediaTransitionKey
 import com.folio.core.network.WeiboUser
 import com.folio.core.ui.FolioDesign
 import com.folio.core.ui.FolioGroupedCard
@@ -745,13 +750,27 @@ private fun DirectMessageBubbleRow(
                     (message.localPreviewBytes != null || message.displayThumbnailUrls.isNotEmpty()) -> {
                     val thumbModel: Any = message.localPreviewBytes ?: message.displayThumbnailUrls.first()
                     val fullUrls = message.displayImageUrls
+                    val dmKey = mediaTransitionKey("dm_${message.id}_0", fullUrls.firstOrNull().orEmpty())
+                    val transitionRegistry = LocalMediaTransitionRegistry.current
                     AsyncImage(
                         model = thumbModel,
                         contentDescription = "私聊图片",
                         contentScale = ContentScale.Crop,
+                        onSuccess = { imgState ->
+                            val bmp = (imgState.result.image as? BitmapImage)?.bitmap
+                            transitionRegistry?.recordPreviewBitmap(dmKey, bmp)
+                            val s = imgState.painter.intrinsicSize
+                            if (s.isSpecified && s.width > 0f && s.height > 0f) {
+                                transitionRegistry?.recordAspectRatio(dmKey, s.width / s.height)
+                            }
+                        },
                         modifier = Modifier
                             .widthIn(min = 120.dp, max = 220.dp)
                             .aspectRatio(4f / 3f)
+                            .folioMediaTransitionAnchor(
+                                key = dmKey,
+                                cornerRadiusDp = 14.dp,
+                            )
                             .clip(RoundedCornerShape(14.dp))
                             .background(tokens.surface)
                             .border(0.75.dp, tokens.hairline, RoundedCornerShape(14.dp))

@@ -63,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.BitmapImage
 import coil3.compose.AsyncImage
 import com.folio.core.network.WeiboMediaItem
 import com.folio.core.network.WeiboMediaType
@@ -821,9 +822,15 @@ private fun MediaTile(
     onIntrinsicSize: ((Int, Int) -> Unit)? = null,
 ) {
     val tokens = FolioDesign.tokens
+    val transitionRegistry = LocalMediaTransitionRegistry.current
+    val transitionKey = mediaTransitionKey(item.id, imageUrl)
     val shape = RoundedCornerShape(cornerRadius)
     Box(
         modifier = modifier
+            .folioMediaTransitionAnchor(
+                key = transitionKey,
+                cornerRadiusDp = cornerRadius,
+            )
             .clip(shape)
             .background(tokens.surface)
             .border(width = 0.75.dp, color = tokens.hairline, shape = shape)
@@ -836,8 +843,11 @@ private fun MediaTile(
                 contentScale = contentScale,
                 alignment = imageAlignment,
                 onSuccess = { state ->
+                    val bmp = (state.result.image as? BitmapImage)?.bitmap
+                    transitionRegistry?.recordPreviewBitmap(transitionKey, bmp)
                     val s = state.painter.intrinsicSize
                     if (s.isSpecified && s.width > 0f && s.height > 0f) {
+                        transitionRegistry?.recordAspectRatio(transitionKey, s.width / s.height)
                         onIntrinsicSize?.invoke(s.width.toInt(), s.height.toInt())
                     }
                 },

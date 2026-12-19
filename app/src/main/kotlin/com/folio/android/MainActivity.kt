@@ -52,6 +52,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -84,7 +85,10 @@ import com.folio.core.ui.FolioEaseOut
 import com.folio.core.ui.FolioMotion
 import com.folio.core.ui.FolioReadingStyle
 import com.folio.core.ui.FolioTheme
+import com.folio.core.ui.LocalMediaTransitionRegistry
+import com.folio.core.ui.MediaTransitionRegistry
 import com.folio.core.ui.isDirectImageUrl
+import com.folio.core.ui.mediaTransitionKey
 import com.folio.feature.auth.AuthGlobalDialogs
 import com.folio.feature.auth.WebLoginMode
 import com.folio.feature.auth.WeiboWebLoginScreen
@@ -533,6 +537,8 @@ class MainActivity : ComponentActivity() {
                 statusFontSizeSp = prefs.statusFontSizeSp,
                 readingStyle = readingStyle,
             ) {
+                val mediaTransitionRegistry = remember { MediaTransitionRegistry() }
+                CompositionLocalProvider(LocalMediaTransitionRegistry provides mediaTransitionRegistry) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     if (isInPipMode && timelineState.activeVideoItem != null) {
                         val video = timelineState.activeVideoItem!!
@@ -540,8 +546,15 @@ class MainActivity : ComponentActivity() {
                             videoUrl = video.videoUrl.orEmpty(),
                             videoQualities = video.videoQualities,
                             videoSubtitles = video.videoSubtitles,
-                            videoKey = video.id,
+                            videoKey = mediaTransitionKey(video.id, video.thumbnailUrl),
+                            posterUrl = video.thumbnailUrl.ifBlank { video.largeUrl },
+                            initialAspectRatio = if (video.width > 0 && video.height > 0) {
+                                video.width.toFloat() / video.height.toFloat()
+                            } else {
+                                0f
+                            },
                             title = timelineState.activeVideoTitle,
+                            skipOpenTransition = timelineState.activeVideoSkipOpenTransition,
                             okHttpClient = appContainer.networkClient.imageOkHttpClient,
                             videoPipBridge = appContainer.videoPipBridge,
                             onDismiss = timelineViewModel::closeVideo,
@@ -1186,7 +1199,7 @@ class MainActivity : ComponentActivity() {
                                                     initialIndex = idx,
                                                     imageQualityTier = prefs.galleryImageQuality.tier,
                                                     okHttpClient = appContainer.networkClient.imageOkHttpClient,
-                                                    onOpenVideo = { video -> timelineViewModel.openVideo(video) },
+                                                    onOpenVideo = { video -> timelineViewModel.openVideo(video, skipOpenTransition = true) },
                                                     onDismiss = dismiss,
                                                 )
                                             },
@@ -1214,6 +1227,12 @@ class MainActivity : ComponentActivity() {
                                                         isStranger = true,
                                                     ),
                                                 )
+                                            },
+                                            onToggleBlockConversation = { conv, onFeedback ->
+                                                timelineViewModel.toggleBlockDirectMessageUser(conv, onFeedback)
+                                            },
+                                            onDeleteConversation = { conv, onFeedback ->
+                                                timelineViewModel.deleteDirectMessageConversation(conv, onFeedback)
                                             },
                                         )
                                     }
@@ -1586,91 +1605,74 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        var retainedGalleryItems by remember { mutableStateOf<List<WeiboMediaItem>>(emptyList()) }
-                        var retainedGalleryIndex by remember { mutableIntStateOf(0) }
                         val galleryStatusCache = remember { linkedMapOf<String, WeiboStatus>() }
                         if (timelineState.galleryItems.isNotEmpty()) {
-                            retainedGalleryItems = timelineState.galleryItems
-                            retainedGalleryIndex = timelineState.galleryInitialIndex
-                        }
-                        AnimatedVisibility(
-                            visible = timelineState.galleryItems.isNotEmpty(),
-                            enter = FolioMotion.mediaEnter(),
-                            exit = FolioMotion.mediaExit(),
-                        ) {
-                            if (retainedGalleryItems.isNotEmpty()) {
-                                MediaGalleryOverlay(
-                                    items = retainedGalleryItems,
-                                    initialIndex = retainedGalleryIndex,
-                                    imageQualityTier = prefs.galleryImageQuality.tier,
-                                    okHttpClient = appContainer.networkClient.imageOkHttpClient,
-                                    onOpenVideo = { video -> timelineViewModel.openVideo(video) },
-                                    onResolveStatusCaption = { mid ->
-                                        galleryStatusCache[mid]?.textPlain ?: when (val res = appContainer.networkClient.fetchStatusDetail(mid)) {
-                                            is NetworkResult.Success -> {
-                                                galleryStatusCache[mid] = res.data
-                                                res.data.textPlain
-                                            }
-                                            is NetworkResult.Failure -> null
+                            MediaGalleryOverlay(
+                                items = timelineState.galleryItems,
+                                initialIndex = timelineState.galleryInitialIndex,
+                                imageQualityTier = prefs.galleryImageQuality.tier,
+                                okHttpClient = appContainer.networkClient.imageOkHttpClient,
+                                onOpenVideo = { video -> timelineViewModel.openVideo(video, skipOpenTransition = true) },
+                                onResolveStatusCaption = { mid ->
+                                    galleryStatusCache[mid]?.textPlain ?: when (val res = appContainer.networkClient.fetchStatusDetail(mid)) {
+                                        is NetworkResult.Success -> {
+                                            galleryStatusCache[mid] = res.data
+                                            res.data.textPlain
                                         }
-                                    },
-                                    onOpenSourceStatus = { mid ->
-                                        timelineViewModel.closeGallery()
-                                        val cached = galleryStatusCache[mid]
-                                        if (cached != null) {
-                                            pushOverlay(
-                                                DiscoveryOverlayRoute.OverlayStatusDetail(
-                                                    id = nextOverlayId(),
-                                                    status = cached,
-                                                ),
-                                            )
-                                        } else {
-                                            scope.launch {
-                                                when (val res = appContainer.networkClient.fetchStatusDetail(mid)) {
-                                                    is NetworkResult.Success -> {
-                                                        galleryStatusCache[mid] = res.data
-                                                        pushOverlay(
-                                                            DiscoveryOverlayRoute.OverlayStatusDetail(
-                                                                id = nextOverlayId(),
-                                                                status = res.data,
-                                                            ),
-                                                        )
-                                                    }
-                                                    is NetworkResult.Failure -> {
-                                                        timelineViewModel.notifyMessage(res.error.message)
-                                                    }
+                                        is NetworkResult.Failure -> null
+                                    }
+                                },
+                                onOpenSourceStatus = { mid ->
+                                    timelineViewModel.closeGallery()
+                                    val cached = galleryStatusCache[mid]
+                                    if (cached != null) {
+                                        pushOverlay(
+                                            DiscoveryOverlayRoute.OverlayStatusDetail(
+                                                id = nextOverlayId(),
+                                                status = cached,
+                                            ),
+                                        )
+                                    } else {
+                                        scope.launch {
+                                            when (val res = appContainer.networkClient.fetchStatusDetail(mid)) {
+                                                is NetworkResult.Success -> {
+                                                    galleryStatusCache[mid] = res.data
+                                                    pushOverlay(
+                                                        DiscoveryOverlayRoute.OverlayStatusDetail(
+                                                            id = nextOverlayId(),
+                                                            status = res.data,
+                                                        ),
+                                                    )
+                                                }
+                                                is NetworkResult.Failure -> {
+                                                    timelineViewModel.notifyMessage(res.error.message)
                                                 }
                                             }
                                         }
-                                    },
-                                    onDismiss = timelineViewModel::closeGallery,
-                                )
-                            }
+                                    }
+                                },
+                                onDismiss = timelineViewModel::closeGallery,
+                            )
                         }
 
-                        var retainedVideoItem by remember { mutableStateOf<WeiboMediaItem?>(null) }
-                        var retainedVideoTitle by remember { mutableStateOf("") }
-                        if (timelineState.activeVideoItem != null) {
-                            retainedVideoItem = timelineState.activeVideoItem
-                            retainedVideoTitle = timelineState.activeVideoTitle
-                        }
-                        AnimatedVisibility(
-                            visible = timelineState.activeVideoItem != null,
-                            enter = FolioMotion.mediaEnter(),
-                            exit = FolioMotion.mediaExit(),
-                        ) {
-                            retainedVideoItem?.let { video ->
-                                VideoPlayerOverlay(
-                                    videoUrl = video.videoUrl.orEmpty(),
-                                    videoQualities = video.videoQualities,
-                                    videoSubtitles = video.videoSubtitles,
-                                    videoKey = video.id,
-                                    title = retainedVideoTitle,
-                                    okHttpClient = appContainer.networkClient.imageOkHttpClient,
-                                    videoPipBridge = appContainer.videoPipBridge,
-                                    onDismiss = timelineViewModel::closeVideo,
-                                )
-                            }
+                        timelineState.activeVideoItem?.let { video ->
+                            VideoPlayerOverlay(
+                                videoUrl = video.videoUrl.orEmpty(),
+                                videoQualities = video.videoQualities,
+                                videoSubtitles = video.videoSubtitles,
+                                videoKey = mediaTransitionKey(video.id, video.thumbnailUrl),
+                                posterUrl = video.thumbnailUrl.ifBlank { video.largeUrl },
+                                initialAspectRatio = if (video.width > 0 && video.height > 0) {
+                                    video.width.toFloat() / video.height.toFloat()
+                                } else {
+                                    0f
+                                },
+                                title = timelineState.activeVideoTitle,
+                                skipOpenTransition = timelineState.activeVideoSkipOpenTransition,
+                                okHttpClient = appContainer.networkClient.imageOkHttpClient,
+                                videoPipBridge = appContainer.videoPipBridge,
+                                onDismiss = timelineViewModel::closeVideo,
+                            )
                         }
 
                         timelineState.webLoginMode?.let { mode ->
@@ -1760,6 +1762,7 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
+                }
                 }
             }
         }

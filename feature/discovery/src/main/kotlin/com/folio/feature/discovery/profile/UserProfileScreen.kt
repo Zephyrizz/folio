@@ -75,6 +75,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -88,6 +89,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -101,6 +103,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.BitmapImage
 import coil3.compose.AsyncImage
 import com.folio.core.network.ProfileStatusFilter
 import com.folio.core.network.WeiboMediaItem
@@ -113,9 +116,12 @@ import com.folio.core.ui.FolioDesign
 import com.folio.core.ui.FolioHairlineDivider
 import com.folio.core.ui.FolioStateContainer
 import com.folio.core.ui.FolioTactilePillButton
+import com.folio.core.ui.LocalMediaTransitionRegistry
 import com.folio.core.ui.WeiboStatusCard
-import com.folio.core.ui.rememberFolioHaptics
 import com.folio.core.ui.folioHorizontalTabSwipe
+import com.folio.core.ui.folioMediaTransitionAnchor
+import com.folio.core.ui.mediaTransitionKey
+import com.folio.core.ui.rememberFolioHaptics
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
@@ -153,7 +159,35 @@ fun UserProfileScreen(
         viewModel.toggleInProfileSearch(false)
     }
 
-    val listState = rememberLazyListState()
+    val initialScroll = remember(viewModel) { viewModel.savedScrollPosition() }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = initialScroll.first,
+        initialFirstVisibleItemScrollOffset = initialScroll.second,
+    )
+    val openStatusPreservingScroll: (WeiboStatus, Boolean) -> Unit = { st, openEditHistory ->
+        viewModel.saveScrollPosition(
+            listState.firstVisibleItemIndex,
+            listState.firstVisibleItemScrollOffset,
+        )
+        onOpenStatusDetail(st, openEditHistory)
+    }
+
+    LaunchedEffect(listState, viewModel) {
+        snapshotFlow {
+            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }.collect { (index, offset) ->
+            viewModel.saveScrollPosition(index, offset)
+        }
+    }
+
+    DisposableEffect(listState, viewModel) {
+        onDispose {
+            viewModel.saveScrollPosition(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+            )
+        }
+    }
     val screenWidth = LocalConfiguration.current.screenWidthDp.dp
     val coverBodyHeight = (screenWidth * 0.56f).coerceIn(210.dp, 260.dp)
     val collapseThresholdPx = with(LocalDensity.current) {
@@ -436,11 +470,11 @@ fun UserProfileScreen(
                                     WeiboStatusCard(
                                         status = status,
                                         showFastRepost = showFastRepost,
-                                        onCardClick = { st -> onOpenStatusDetail(st, false) },
-                                        onEditedBadgeClick = { st -> onOpenStatusDetail(st, true) },
+                                        onCardClick = { st -> openStatusPreservingScroll(st, false) },
+                                        onEditedBadgeClick = { st -> openStatusPreservingScroll(st, true) },
                                         onMediaClick = { items, idx -> onOpenMedia(items, idx, status.user.screenName) },
                                         onArticleClick = onOpenArticle,
-                                        onRetweetClick = { rt -> onOpenStatusDetail(rt, false) },
+                                        onRetweetClick = { rt -> openStatusPreservingScroll(rt, false) },
                                         onLikeClick = viewModel::toggleLikeStatus,
                                         onFavoriteClick = viewModel::toggleFavoriteStatus,
                                         onRepostClick = { st -> onOpenRepostComposer(st, "") },
@@ -518,11 +552,17 @@ fun UserProfileScreen(
                                             val indexedMedia = rowItems.getOrNull(col)
                                             if (indexedMedia != null) {
                                                 val media = indexedMedia.value
+                                                val tileKey = mediaTransitionKey(media.id, media.thumbnailUrl)
                                                 val tileShape = RoundedCornerShape(6.dp)
+                                                val transitionRegistry = LocalMediaTransitionRegistry.current
                                                 Box(
                                                     modifier = Modifier
                                                         .weight(1f)
                                                         .aspectRatio(1f)
+                                                        .folioMediaTransitionAnchor(
+                                                            key = tileKey,
+                                                            cornerRadiusDp = 6.dp,
+                                                        )
                                                         .clip(tileShape)
                                                         .background(tokens.surface)
                                                         .border(0.5.dp, tokens.hairline, tileShape)
@@ -538,6 +578,14 @@ fun UserProfileScreen(
                                                         model = media.thumbnailUrl.ifBlank { media.largeUrl },
                                                         contentDescription = "相册图片",
                                                         contentScale = ContentScale.Crop,
+                                                        onSuccess = { imgState ->
+                                                            val bmp = (imgState.result.image as? BitmapImage)?.bitmap
+                                                            transitionRegistry?.recordPreviewBitmap(tileKey, bmp)
+                                                            val s = imgState.painter.intrinsicSize
+                                                            if (s.isSpecified && s.width > 0f && s.height > 0f) {
+                                                                transitionRegistry?.recordAspectRatio(tileKey, s.width / s.height)
+                                                            }
+                                                        },
                                                         modifier = Modifier.fillMaxSize(),
                                                     )
                                                     if (media.type == WeiboMediaType.GIF || media.type == WeiboMediaType.LIVE_PHOTO) {
@@ -586,11 +634,11 @@ fun UserProfileScreen(
                                     WeiboStatusCard(
                                         status = status,
                                         showFastRepost = showFastRepost,
-                                        onCardClick = { st -> onOpenStatusDetail(st, false) },
-                                        onEditedBadgeClick = { st -> onOpenStatusDetail(st, true) },
+                                        onCardClick = { st -> openStatusPreservingScroll(st, false) },
+                                        onEditedBadgeClick = { st -> openStatusPreservingScroll(st, true) },
                                         onMediaClick = { items, idx -> onOpenMedia(items, idx, status.user.screenName) },
                                         onArticleClick = onOpenArticle,
-                                        onRetweetClick = { rt -> onOpenStatusDetail(rt, false) },
+                                        onRetweetClick = { rt -> openStatusPreservingScroll(rt, false) },
                                         onLikeClick = viewModel::toggleLikeStatus,
                                         onFavoriteClick = viewModel::toggleFavoriteStatus,
                                         onRepostClick = { st -> onOpenRepostComposer(st, "") },
@@ -629,11 +677,11 @@ fun UserProfileScreen(
                                     WeiboStatusCard(
                                         status = status,
                                         showFastRepost = showFastRepost,
-                                        onCardClick = { st -> onOpenStatusDetail(st, false) },
-                                        onEditedBadgeClick = { st -> onOpenStatusDetail(st, true) },
+                                        onCardClick = { st -> openStatusPreservingScroll(st, false) },
+                                        onEditedBadgeClick = { st -> openStatusPreservingScroll(st, true) },
                                         onMediaClick = { items, idx -> onOpenMedia(items, idx, status.user.screenName) },
                                         onArticleClick = onOpenArticle,
-                                        onRetweetClick = { rt -> onOpenStatusDetail(rt, false) },
+                                        onRetweetClick = { rt -> openStatusPreservingScroll(rt, false) },
                                         onLikeClick = viewModel::toggleLikeStatus,
                                         onFavoriteClick = viewModel::toggleFavoriteStatus,
                                         onRepostClick = { st -> onOpenRepostComposer(st, "") },
@@ -957,6 +1005,7 @@ private fun ProfileHeaderSection(
     onPreviewAvatar: (String) -> Unit,
 ) {
     val tokens = FolioDesign.tokens
+    val transitionRegistry = LocalMediaTransitionRegistry.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val screenWidth = LocalConfiguration.current.screenWidthDp.dp
     val coverBodyHeight = (screenWidth * 0.56f).coerceIn(210.dp, 260.dp)
@@ -976,6 +1025,10 @@ private fun ProfileHeaderSection(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(coverHeight)
+                    .folioMediaTransitionAnchor(
+                        key = mediaTransitionKey("cover_${profile?.user?.uid.orEmpty()}", coverUrl),
+                        cornerRadiusDp = 0.dp,
+                    )
                     .background(tokens.surface)
                     .then(
                         if (coverUrl.isNotBlank()) {
@@ -986,10 +1039,19 @@ private fun ProfileHeaderSection(
                     ),
             ) {
                 if (coverUrl.isNotBlank()) {
+                    val coverKey = mediaTransitionKey("cover_${profile?.user?.uid.orEmpty()}", coverUrl)
                     AsyncImage(
                         model = coverUrl,
                         contentDescription = "个人封面",
                         contentScale = ContentScale.Crop,
+                        onSuccess = { imgState ->
+                            val bmp = (imgState.result.image as? BitmapImage)?.bitmap
+                            transitionRegistry?.recordPreviewBitmap(coverKey, bmp)
+                            val s = imgState.painter.intrinsicSize
+                            if (s.isSpecified && s.width > 0f && s.height > 0f) {
+                                transitionRegistry?.recordAspectRatio(coverKey, s.width / s.height)
+                            }
+                        },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -1160,6 +1222,10 @@ private fun ProfileHeaderSection(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(3.dp)
+                    .folioMediaTransitionAnchor(
+                        key = mediaTransitionKey("avatar_${profile?.user?.uid.orEmpty()}", previewAvatarUrl),
+                        isCircle = true,
+                    )
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primaryContainer)
                     .then(
@@ -1172,10 +1238,19 @@ private fun ProfileHeaderSection(
                 contentAlignment = Alignment.Center,
             ) {
                 if (avatarUrl.isNotBlank()) {
+                    val avatarKey = mediaTransitionKey("avatar_${profile?.user?.uid.orEmpty()}", previewAvatarUrl)
                     AsyncImage(
                         model = avatarUrl,
                         contentDescription = profile?.user?.screenName ?: "头像",
                         contentScale = ContentScale.Crop,
+                        onSuccess = { imgState ->
+                            val bmp = (imgState.result.image as? BitmapImage)?.bitmap
+                            transitionRegistry?.recordPreviewBitmap(avatarKey, bmp)
+                            val s = imgState.painter.intrinsicSize
+                            if (s.isSpecified && s.width > 0f && s.height > 0f) {
+                                transitionRegistry?.recordAspectRatio(avatarKey, s.width / s.height)
+                            }
+                        },
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
