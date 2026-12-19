@@ -49,8 +49,8 @@ android {
         applicationId = "com.folio.android"
         minSdk = 28
         targetSdk = 36
-        versionCode = 17
-        versionName = "0.7.0"
+        versionCode = 18
+        versionName = "0.7.1"
     }
 
     signingConfigs {
