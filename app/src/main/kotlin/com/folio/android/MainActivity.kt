@@ -5,6 +5,8 @@ import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -120,8 +122,10 @@ import com.folio.feature.discovery.supertopic.SuperTopicListScreen
 import com.folio.feature.discovery.supertopic.SuperTopicListViewModel
 import com.folio.feature.discovery.supertopic.SuperTopicListViewModelFactory
 import com.folio.feature.media.MediaGalleryOverlay
+import com.folio.feature.media.VideoAudioDiagnostics
 import com.folio.feature.media.VideoPlayerOverlay
 import com.folio.feature.settings.CacheStorageManager
+import com.folio.feature.settings.DiagnosticsHubScreen
 import com.folio.feature.settings.ImportBackupPassphraseDialog
 import com.folio.feature.settings.SettingsScreen
 import com.folio.feature.timeline.FollowGroupManagerScreen
@@ -293,6 +297,7 @@ class MainActivity : ComponentActivity() {
                 contract = ActivityResultContracts.RequestPermission(),
             ) { /* optional notification permission */ }
 
+            var showDiagnosticsHub by remember { mutableStateOf(false) }
             var showM05Diagnostics by remember { mutableStateOf(false) }
             var showSettings by remember { mutableStateOf(false) }
             var showGroupManager by remember { mutableStateOf(false) }
@@ -591,6 +596,7 @@ class MainActivity : ComponentActivity() {
                         val hasOpaquePushLayer = overlayStack.any { it !is DiscoveryOverlayRoute.QrScanner } ||
                             showSettings ||
                             showGroupManager ||
+                            showDiagnosticsHub ||
                             showM05Diagnostics ||
                             showDraftBox ||
                             timelineState.activeArticleUrl != null
@@ -719,6 +725,7 @@ class MainActivity : ComponentActivity() {
                             BackHandler(
                                 enabled = overlayStack.isEmpty() &&
                                     !showSettings &&
+                                    !showDiagnosticsHub &&
                                     !showM05Diagnostics &&
                                     !showDraftBox &&
                                     !timelineState.showAccountManager &&
@@ -1320,7 +1327,8 @@ class MainActivity : ComponentActivity() {
                                 true
                             }
                             BackHandler(
-                                enabled = !showM05Diagnostics &&
+                                enabled = !showDiagnosticsHub &&
+                                    !showM05Diagnostics &&
                                     !timelineState.showAccountManager &&
                                     !timelineState.showBlacklistSheet &&
                                     timelineState.webLoginMode == null &&
@@ -1343,7 +1351,7 @@ class MainActivity : ComponentActivity() {
                                 onBack = { showSettings = false },
                                 onOpenAccountManager = timelineViewModel::openAccountManager,
                                 onOpenBlacklist = { timelineViewModel.setBlacklistSheetVisible(true) },
-                                onOpenM05Diagnostics = { showM05Diagnostics = true },
+                                onOpenM05Diagnostics = { showDiagnosticsHub = true },
                                 onThemeModeChange = timelineViewModel::setThemeMode,
                                 onDynamicColorChange = timelineViewModel::setDynamicColorEnabled,
                                 onAccentPresetChange = { preset ->
@@ -1593,6 +1601,48 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 onDismiss = { pendingBackupImportText = null },
+                            )
+                        }
+
+                        AnimatedVisibility(
+                            visible = showDiagnosticsHub,
+                            enter = FolioMotion.pushEnter(),
+                            exit = FolioMotion.popExit(),
+                        ) {
+                            BackHandler(enabled = !showM05Diagnostics) { showDiagnosticsHub = false }
+                            DiagnosticsHubScreen(
+                                videoLogEventCount = VideoAudioDiagnostics.eventCount(),
+                                onBack = { showDiagnosticsHub = false },
+                                onOpenM05Probe = { showM05Diagnostics = true },
+                                onShareVideoAudioLog = {
+                                    VideoAudioDiagnostics.exportReportUri(
+                                        context = applicationContext,
+                                        appVersionName = BuildConfig.VERSION_NAME,
+                                    ).map { uri ->
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            putExtra(Intent.EXTRA_SUBJECT, "Folio 视频播放诊断日志")
+                                            clipData = ClipData.newRawUri("Folio 视频播放诊断日志", uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        val chooser = Intent.createChooser(shareIntent, "分享视频播放诊断日志").apply {
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        startActivity(chooser)
+                                    }
+                                },
+                                onCopyVideoAudioLog = {
+                                    runCatching {
+                                        val report = VideoAudioDiagnostics.buildDiagnosticReport(
+                                            context = applicationContext,
+                                            appVersionName = BuildConfig.VERSION_NAME,
+                                        )
+                                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("Folio Video Diagnostics", report))
+                                        report.length
+                                    }
+                                },
                             )
                         }
 

@@ -109,6 +109,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -116,8 +117,11 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DecoderCounters
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -341,6 +345,13 @@ fun VideoPlayerOverlay(
                 setMediaItem(MediaItem.fromUri(activeVideoUrl))
                 prepare()
                 playWhenReady = true
+                VideoAudioDiagnostics.record(
+                    tag = "SessionStart",
+                    message = "url=${VideoAudioDiagnostics.sanitizeUrlForLog(activeVideoUrl)} " +
+                        "preferHigh=$preferHighQuality qualities=${effectiveQualities.size} " +
+                        "isMuted=$isMuted vol=$volume sessionId=$audioSessionId " +
+                        "env=[${VideoAudioDiagnostics.snapshotAudioEnvironment(context)}]",
+                )
             }
     }
 
@@ -353,6 +364,11 @@ fun VideoPlayerOverlay(
             val upgrade = selectAutoUpgradeQuality(effectiveQualities, currentPlayingUrl, preferHighQuality)
             if (upgrade != null && upgrade.url != currentPlayingUrl) {
                 autoUpgradeFallbackUrl = currentPlayingUrl.takeIf { it.isNotBlank() }
+                VideoAudioDiagnostics.record(
+                    tag = "QualityAutoUpgrade",
+                    message = "from=${VideoAudioDiagnostics.sanitizeUrlForLog(currentPlayingUrl)} " +
+                        "to=${VideoAudioDiagnostics.sanitizeUrlForLog(upgrade.url)} label=${upgrade.label}",
+                )
                 val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                 val wasPlaying = exoPlayer.playWhenReady || exoPlayer.isPlaying
                 currentPlayingUrl = upgrade.url
@@ -408,6 +424,33 @@ fun VideoPlayerOverlay(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 durationMs = exoPlayer.duration.coerceAtLeast(0L)
                 isBuffering = playbackState == Player.STATE_BUFFERING
+                val stateLabel = when (playbackState) {
+                    Player.STATE_IDLE -> "IDLE"
+                    Player.STATE_BUFFERING -> "BUFFERING"
+                    Player.STATE_READY -> "READY"
+                    Player.STATE_ENDED -> "ENDED"
+                    else -> playbackState.toString()
+                }
+                VideoAudioDiagnostics.record(
+                    tag = "State",
+                    message = "state=$stateLabel playWhenReady=${exoPlayer.playWhenReady} " +
+                        "isPlaying=${exoPlayer.isPlaying} posMs=${exoPlayer.currentPosition} durMs=$durationMs",
+                )
+            }
+
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                VideoAudioDiagnostics.record(
+                    tag = "Suppression",
+                    message = "reason=$playbackSuppressionReason",
+                    level = if (playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) 'W' else 'I',
+                )
+            }
+
+            override fun onVolumeChanged(volume: Float) {
+                VideoAudioDiagnostics.record(
+                    tag = "Volume",
+                    message = "playerVolume=$volume isMuted=$isMuted",
+                )
             }
 
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
@@ -423,6 +466,21 @@ fun VideoPlayerOverlay(
             }
 
             override fun onTracksChanged(tracks: Tracks) {
+                val trackSummary = tracks.groups.joinToString("; ") { grp ->
+                    val typeLabel = when (grp.type) {
+                        C.TRACK_TYPE_VIDEO -> "V"
+                        C.TRACK_TYPE_AUDIO -> "A"
+                        C.TRACK_TYPE_TEXT -> "T"
+                        else -> "O(${grp.type})"
+                    }
+                    val fmt = if (grp.length > 0) grp.getTrackFormat(0) else null
+                    "$typeLabel(sup=${grp.isSupported},sel=${grp.isSelected},mime=${fmt?.sampleMimeType}," +
+                        "codecs=${fmt?.codecs},sr=${fmt?.sampleRate},ch=${fmt?.channelCount},br=${fmt?.bitrate})"
+                }
+                VideoAudioDiagnostics.record(
+                    tag = "Tracks",
+                    message = "groups=[$trackSummary] vol=${exoPlayer.volume} sessionId=${exoPlayer.audioSessionId}",
+                )
                 val hasVideoTrack = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }
                 val hasSupportedAudio = tracks.groups.any {
                     it.type == C.TRACK_TYPE_AUDIO && it.isSupported
@@ -434,11 +492,12 @@ fun VideoPlayerOverlay(
                             val mime = if (grp.length > 0) grp.getTrackFormat(0).sampleMimeType else "unknown"
                             "supported=${grp.isSupported}/mime=$mime"
                         }
-                    Log.w(
-                        "FolioVideoAudio",
-                        "Missing supported audio track url=$currentPlayingUrl audioGroups=[$audioSummary] " +
-                            "volume=${exoPlayer.volume} audioSessionId=${exoPlayer.audioSessionId} " +
-                            "fallback=${autoUpgradeFallbackUrl != null}",
+                    VideoAudioDiagnostics.record(
+                        tag = "MissingAudio",
+                        message = "url=${VideoAudioDiagnostics.sanitizeUrlForLog(currentPlayingUrl)} " +
+                            "audioGroups=[$audioSummary] volume=${exoPlayer.volume} " +
+                            "audioSessionId=${exoPlayer.audioSessionId} fallback=${autoUpgradeFallbackUrl != null}",
+                        level = 'W',
                     )
                     val fallbackUrl = autoUpgradeFallbackUrl
                     if (!didFallbackForMissingAudio &&
@@ -446,6 +505,11 @@ fun VideoPlayerOverlay(
                         fallbackUrl != currentPlayingUrl
                     ) {
                         didFallbackForMissingAudio = true
+                        VideoAudioDiagnostics.record(
+                            tag = "AudioFallback",
+                            message = "switching to ${VideoAudioDiagnostics.sanitizeUrlForLog(fallbackUrl)}",
+                            level = 'W',
+                        )
                         val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                         val wasPlaying = exoPlayer.playWhenReady || exoPlayer.isPlaying
                         currentPlayingUrl = fallbackUrl
@@ -460,17 +524,117 @@ fun VideoPlayerOverlay(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                Log.e(
-                    "FolioVideoAudio",
-                    "Player error code=${error.errorCodeName} url=$currentPlayingUrl " +
+                VideoAudioDiagnostics.record(
+                    tag = "PlayerError",
+                    message = "code=${error.errorCodeName} url=${VideoAudioDiagnostics.sanitizeUrlForLog(currentPlayingUrl)} " +
                         "volume=${exoPlayer.volume} audioSessionId=${exoPlayer.audioSessionId}",
-                    error,
+                    level = 'E',
+                    throwable = error,
+                )
+            }
+        }
+        val analyticsListener = object : AnalyticsListener {
+            override fun onAudioEnabled(
+                eventTime: AnalyticsListener.EventTime,
+                decoderCounters: DecoderCounters,
+            ) {
+                VideoAudioDiagnostics.record("AudioEnabled", "sessionId=${exoPlayer.audioSessionId}")
+            }
+
+            override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long,
+            ) {
+                VideoAudioDiagnostics.record(
+                    "AudioDecoder",
+                    "name=$decoderName initMs=$initializationDurationMs",
+                )
+            }
+
+            override fun onAudioInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: DecoderReuseEvaluation?,
+            ) {
+                VideoAudioDiagnostics.record(
+                    "AudioFormat",
+                    "mime=${format.sampleMimeType} codecs=${format.codecs} sr=${format.sampleRate} ch=${format.channelCount} br=${format.bitrate}",
+                )
+            }
+
+            override fun onAudioSessionIdChanged(
+                eventTime: AnalyticsListener.EventTime,
+                audioSessionId: Int,
+            ) {
+                VideoAudioDiagnostics.record("AudioSession", "sessionId=$audioSessionId")
+            }
+
+            override fun onAudioAttributesChanged(
+                eventTime: AnalyticsListener.EventTime,
+                audioAttributes: AudioAttributes,
+            ) {
+                VideoAudioDiagnostics.record(
+                    "AudioAttrs",
+                    "usage=${audioAttributes.usage} contentType=${audioAttributes.contentType}",
+                )
+            }
+
+            override fun onAudioUnderrun(
+                eventTime: AnalyticsListener.EventTime,
+                bufferSize: Int,
+                bufferSizeMs: Long,
+                elapsedSinceLastFeedMs: Long,
+            ) {
+                VideoAudioDiagnostics.record(
+                    "AudioUnderrun",
+                    "bufSize=$bufferSize bufMs=$bufferSizeMs elapsedMs=$elapsedSinceLastFeedMs",
+                    level = 'W',
+                )
+            }
+
+            override fun onAudioSinkError(
+                eventTime: AnalyticsListener.EventTime,
+                audioSinkError: Exception,
+            ) {
+                VideoAudioDiagnostics.record(
+                    "AudioSinkError",
+                    "sink failure",
+                    level = 'E',
+                    throwable = audioSinkError,
+                )
+            }
+
+            override fun onAudioCodecError(
+                eventTime: AnalyticsListener.EventTime,
+                audioCodecError: Exception,
+            ) {
+                VideoAudioDiagnostics.record(
+                    "AudioCodecError",
+                    "codec failure",
+                    level = 'E',
+                    throwable = audioCodecError,
+                )
+            }
+
+            override fun onAudioDisabled(
+                eventTime: AnalyticsListener.EventTime,
+                decoderCounters: DecoderCounters,
+            ) {
+                VideoAudioDiagnostics.record(
+                    "AudioDisabled",
+                    "rendered=${decoderCounters.renderedOutputBufferCount} " +
+                        "skipped=${decoderCounters.skippedOutputBufferCount} " +
+                        "dropped=${decoderCounters.droppedBufferCount}",
                 )
             }
         }
         exoPlayer.addListener(listener)
+        exoPlayer.addAnalyticsListener(analyticsListener)
         videoPipBridge.setVideoSession(active = true, playing = true)
         onDispose {
+            exoPlayer.removeAnalyticsListener(analyticsListener)
             exoPlayer.removeListener(listener)
             exoPlayer.release()
             videoPipBridge.setVideoSession(active = false, playing = false)
@@ -1233,6 +1397,10 @@ fun VideoPlayerOverlay(
                         userManuallySelectedQuality = true
                         haptics.tick()
                         if (opt.url != currentPlayingUrl) {
+                            VideoAudioDiagnostics.record(
+                                tag = "QualityManual",
+                                message = "to=${VideoAudioDiagnostics.sanitizeUrlForLog(opt.url)} label=${opt.label}",
+                            )
                             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                             val wasPlaying = exoPlayer.isPlaying
                             currentPlayingUrl = opt.url

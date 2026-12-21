@@ -1224,7 +1224,7 @@ fun SettingsScreen(
                         FolioGroupedRow(
                             title = "关于 Folio",
                             subtitle = if (aboutTapCount in 4..6) {
-                                "再连点 ${7 - aboutTapCount} 次开启协议诊断"
+                                "再连点 ${7 - aboutTapCount} 次开启诊断工具"
                             } else {
                                 "版本 $appVersionName · Android 16 (API 36) 合规架构"
                             },
