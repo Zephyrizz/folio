@@ -5,7 +5,14 @@ import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
 import android.os.Build
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -28,27 +36,33 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.File
 import java.security.MessageDigest
+import kotlin.math.abs
 
 private data class LongImageTile(
     val index: Int,
@@ -56,9 +70,75 @@ private data class LongImageTile(
     val imageWidth: Int,
 )
 
+internal fun clampLongImageOffset(
+    offset: Offset,
+    scale: Float,
+    viewportWidth: Float,
+    viewportHeight: Float,
+): Offset {
+    if (scale <= 1.01f) return Offset.Zero
+    val maxX = ((viewportWidth * scale - viewportWidth) / 2f).coerceAtLeast(0f)
+    val maxY = ((viewportHeight * scale - viewportHeight) / 2f).coerceAtLeast(0f)
+    return Offset(
+        x = if (abs(maxX) < 0.5f) 0f else offset.x.coerceIn(-maxX, maxX),
+        y = if (abs(maxY) < 0.5f) 0f else offset.y.coerceIn(-maxY, maxY),
+    )
+}
+
+internal fun computeLongImageDoubleTapZoom(
+    tapOffset: Offset,
+    viewportWidth: Float,
+    viewportHeight: Float,
+    currentScale: Float,
+    targetScale: Float = 2.5f,
+): Pair<Float, Offset> {
+    if (currentScale > 1.2f) {
+        return 1f to Offset.Zero
+    }
+    val safeTarget = targetScale.coerceIn(1.5f, 4f)
+    val cx = viewportWidth / 2f
+    val cy = viewportHeight / 2f
+    val rawOffset = Offset(
+        x = (cx - tapOffset.x) * (safeTarget - 1f),
+        y = (cy - tapOffset.y) * (safeTarget - 1f),
+    )
+    val clamped = clampLongImageOffset(
+        offset = rawOffset,
+        scale = safeTarget,
+        viewportWidth = viewportWidth,
+        viewportHeight = viewportHeight,
+    )
+    return safeTarget to clamped
+}
+
+internal fun computeLongImagePanStep(
+    currentOffset: Offset,
+    panDelta: Offset,
+    scale: Float,
+    viewportWidth: Float,
+    viewportHeight: Float,
+): Pair<Offset, Float> {
+    if (scale <= 1.01f) {
+        return Offset.Zero to -panDelta.y
+    }
+    val rawX = currentOffset.x + panDelta.x
+    val rawY = currentOffset.y + panDelta.y
+    val clamped = clampLongImageOffset(
+        offset = Offset(rawX, rawY),
+        scale = scale,
+        viewportWidth = viewportWidth,
+        viewportHeight = viewportHeight,
+    )
+    // Positive LazyListState.dispatchRawDelta scrolls down (opposite of upward finger drag).
+    val scrollDelta = (clamped.y - rawY) / scale
+    return clamped to scrollDelta
+}
+
 /**
  * Renders ultra-long Weibo images using Android's native `BitmapRegionDecoder` sliced into
  * crisp vertical tiles starting from the top (`y = 0`), preventing blur or OOM.
+ * Supports animated double-tap zoom around the tap point, two-finger pinch zoom,
+ * and single-finger panning with seamless vertical list scrolling while zoomed.
  */
 @Composable
 fun TiledLongImage(
@@ -66,18 +146,34 @@ fun TiledLongImage(
     okHttpClient: OkHttpClient,
     onTap: () -> Unit,
     onLongPress: () -> Unit,
+    onScaleChanged: (Float) -> Unit = {},
     topToolbarClearance: Dp = 60.dp,
     bottomClearance: Dp = 24.dp,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
 
     var cachedFile by remember(url) { mutableStateOf<File?>(null) }
     var decoder by remember(url) { mutableStateOf<BitmapRegionDecoder?>(null) }
     var tiles by remember(url) { mutableStateOf<List<LongImageTile>>(emptyList()) }
     var loadError by remember(url) { mutableStateOf<String?>(null) }
-    var zoomScale by remember(url) { mutableFloatStateOf(1f) }
+
+    val scaleAnim = remember(url) { Animatable(1f) }
+    val offsetXAnim = remember(url) { Animatable(0f) }
+    val offsetYAnim = remember(url) { Animatable(0f) }
+
+    LaunchedEffect(scaleAnim.value) {
+        onScaleChanged(scaleAnim.value)
+    }
+
+    DisposableEffect(url) {
+        onDispose {
+            onScaleChanged(1f)
+        }
+    }
 
     LaunchedEffect(url) {
         loadError = null
@@ -90,6 +186,8 @@ fun TiledLongImage(
                 if (!target.exists() || target.length() == 0L) {
                     val bytes = MediaStoreSaver.downloadBytes(okHttpClient, url)
                     target.writeBytes(bytes)
+                } else {
+                    runCatching { target.setLastModified(System.currentTimeMillis()) }
                 }
                 target
             }
@@ -136,85 +234,209 @@ fun TiledLongImage(
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .clipToBounds()
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onTap = { onTap() },
-                    onDoubleTap = { zoomScale = if (zoomScale > 1.2f) 1f else 2f },
-                    onLongPress = { onLongPress() },
-                )
-            },
+            .clipToBounds(),
         contentAlignment = Alignment.Center,
     ) {
-        val viewportWidthPx = with(density) { maxWidth.toPx() }
+        val vpW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val vpH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val viewportWidthDpPx = with(density) { maxWidth.toPx() }
 
-        when {
-            loadError != null -> {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(24.dp),
-                ) {
-                    Text(
-                        text = loadError ?: "超长图加载失败",
-                        color = Color.White,
-                        style = MaterialTheme.typography.bodyMedium,
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(url, vpW, vpH) {
+                    detectTapGestures(
+                        onTap = { onTap() },
+                        onDoubleTap = { tapOffset ->
+                            val (targetScale, targetOffset) = computeLongImageDoubleTapZoom(
+                                tapOffset = tapOffset,
+                                viewportWidth = vpW,
+                                viewportHeight = vpH,
+                                currentScale = scaleAnim.value,
+                                targetScale = 2.5f,
+                            )
+                            val spec = spring<Float>(dampingRatio = 0.85f, stiffness = 420f)
+                            scope.launch {
+                                coroutineScope {
+                                    launch { scaleAnim.animateTo(targetScale, spec) }
+                                    launch { offsetXAnim.animateTo(targetOffset.x, spec) }
+                                    launch { offsetYAnim.animateTo(targetOffset.y, spec) }
+                                }
+                            }
+                        },
+                        onLongPress = { onLongPress() },
                     )
                 }
-            }
-            decoder == null || tiles.isEmpty() -> {
-                CircularProgressIndicator(color = Color.White)
-            }
-            else -> {
-                val activeDecoder = decoder!!
-                val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                LazyColumn(
-                    contentPadding = PaddingValues(
-                        top = topToolbarClearance,
-                        bottom = navBottom + bottomClearance,
-                    ),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = zoomScale
-                            scaleY = zoomScale
-                        },
-                ) {
-                    items(tiles, key = { "${cachedFile?.name}_${it.index}" }) { tile ->
-                        val tileHeightDp = with(density) {
-                            val scaledPx = viewportWidthPx * (tile.rect.height().toFloat() / tile.imageWidth.toFloat())
-                            scaledPx.toDp()
-                        }
-                        var bitmap by remember(tile.index, activeDecoder) { mutableStateOf<Bitmap?>(null) }
+                .pointerInput(url, vpW, vpH) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var didPinchOrPan = false
+                        var singleFingerMoved = 0f
+                        var curScale = scaleAnim.value
+                        var curOffX = offsetXAnim.value
+                        var curOffY = offsetYAnim.value
 
-                        LaunchedEffect(tile.index, activeDecoder) {
-                            bitmap = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    val opts = BitmapFactory.Options().apply {
-                                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount >= 2) {
+                                didPinchOrPan = true
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                val centroid = event.calculateCentroid(useCurrent = true)
+                                val nextScale = (curScale * zoomChange).coerceIn(0.8f, 4.5f)
+                                val scaleRatio = if (curScale > 0.01f) nextScale / curScale else 1f
+                                val centerX = vpW / 2f
+                                val centerY = vpH / 2f
+                                val rawX = if (centroid.isSpecified) {
+                                    (curOffX + (centerX - centroid.x)) * scaleRatio - (centerX - centroid.x) + panChange.x
+                                } else {
+                                    curOffX + panChange.x
+                                }
+                                val rawY = if (centroid.isSpecified) {
+                                    (curOffY + (centerY - centroid.y)) * scaleRatio - (centerY - centroid.y) + panChange.y
+                                } else {
+                                    curOffY + panChange.y
+                                }
+                                if (nextScale <= 1.02f) {
+                                    curOffX = rawX * 0.35f
+                                    curOffY = rawY * 0.35f
+                                } else {
+                                    curOffX = rawX
+                                    curOffY = rawY
+                                }
+                                curScale = nextScale
+                                val snapS = curScale
+                                val snapX = curOffX
+                                val snapY = curOffY
+                                scope.launch {
+                                    scaleAnim.snapTo(snapS)
+                                    offsetXAnim.snapTo(snapX)
+                                    offsetYAnim.snapTo(snapY)
+                                }
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            } else if (pressedCount == 1 && curScale > 1.02f) {
+                                val panChange = event.calculatePan()
+                                singleFingerMoved += panChange.getDistance()
+                                if (didPinchOrPan || singleFingerMoved > touchSlop) {
+                                    didPinchOrPan = true
+                                    val (nextOffset, scrollDelta) = computeLongImagePanStep(
+                                        currentOffset = Offset(curOffX, curOffY),
+                                        panDelta = panChange,
+                                        scale = curScale,
+                                        viewportWidth = vpW,
+                                        viewportHeight = vpH,
+                                    )
+                                    curOffX = nextOffset.x
+                                    curOffY = nextOffset.y
+                                    val snapX = curOffX
+                                    val snapY = curOffY
+                                    scope.launch {
+                                        offsetXAnim.snapTo(snapX)
+                                        offsetYAnim.snapTo(snapY)
                                     }
-                                    synchronized(activeDecoder) {
-                                        activeDecoder.decodeRegion(tile.rect, opts)
+                                    if (abs(scrollDelta) > 0.01f) {
+                                        listState.dispatchRawDelta(scrollDelta)
                                     }
-                                }.getOrNull()
+                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+
+                        if (didPinchOrPan) {
+                            val clampedScale = curScale.coerceIn(1f, 4f)
+                            val clampedOffset = clampLongImageOffset(
+                                offset = Offset(curOffX, curOffY),
+                                scale = clampedScale,
+                                viewportWidth = vpW,
+                                viewportHeight = vpH,
+                            )
+                            val spec = spring<Float>(dampingRatio = 0.85f, stiffness = 420f)
+                            scope.launch {
+                                coroutineScope {
+                                    launch { scaleAnim.animateTo(clampedScale, spec) }
+                                    launch { offsetXAnim.animateTo(clampedOffset.x, spec) }
+                                    launch { offsetYAnim.animateTo(clampedOffset.y, spec) }
+                                }
                             }
                         }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                loadError != null -> {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(24.dp),
+                    ) {
+                        Text(
+                            text = loadError ?: "超长图加载失败",
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+                decoder == null || tiles.isEmpty() -> {
+                    CircularProgressIndicator(color = Color.White)
+                }
+                else -> {
+                    val activeDecoder = decoder!!
+                    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                    LazyColumn(
+                        state = listState,
+                        userScrollEnabled = scaleAnim.value <= 1.02f,
+                        contentPadding = PaddingValues(
+                            top = topToolbarClearance,
+                            bottom = navBottom + bottomClearance,
+                        ),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = scaleAnim.value
+                                scaleY = scaleAnim.value
+                                translationX = offsetXAnim.value
+                                translationY = offsetYAnim.value
+                            },
+                    ) {
+                        items(tiles, key = { "${cachedFile?.name}_${it.index}" }) { tile ->
+                            val tileHeightDp = with(density) {
+                                val scaledPx = viewportWidthDpPx * (tile.rect.height().toFloat() / tile.imageWidth.toFloat())
+                                scaledPx.toDp()
+                            }
+                            var bitmap by remember(tile.index, activeDecoder) { mutableStateOf<Bitmap?>(null) }
 
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(tileHeightDp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            val bmp = bitmap
-                            if (bmp != null) {
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.FillWidth,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            } else {
-                                CircularProgressIndicator(color = Color.White.copy(alpha = 0.6f))
+                            LaunchedEffect(tile.index, activeDecoder) {
+                                bitmap = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val opts = BitmapFactory.Options().apply {
+                                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                                        }
+                                        synchronized(activeDecoder) {
+                                            activeDecoder.decodeRegion(tile.rect, opts)
+                                        }
+                                    }.getOrNull()
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(tileHeightDp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                val bmp = bitmap
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.FillWidth,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    CircularProgressIndicator(color = Color.White.copy(alpha = 0.6f))
+                                }
                             }
                         }
                     }

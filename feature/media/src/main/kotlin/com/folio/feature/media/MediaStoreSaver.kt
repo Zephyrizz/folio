@@ -185,6 +185,73 @@ object MediaStoreSaver {
         Result.failure(lastError ?: IllegalStateException("保存失败"))
     }
 
+    suspend fun saveImageWithOutcome(
+        context: Context,
+        okHttpClient: OkHttpClient,
+        item: WeiboMediaItem,
+        preferredUrl: String,
+        saveOriginal: Boolean,
+    ): Result<MediaSaveOutcome> {
+        if (saveOriginal) {
+            return saveOriginalImageWithOutcome(context, okHttpClient, item)
+        }
+        return withContext(Dispatchers.IO) {
+            val candidates = listOf(preferredUrl, item.thumbnailUrl, item.largeUrl)
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+            if (candidates.isEmpty()) {
+                return@withContext Result.failure(IllegalArgumentException("图片地址为空"))
+            }
+
+            val prefs = context.applicationContext.getSharedPreferences(SAVED_INDEX_PREFS, Context.MODE_PRIVATE)
+            val dedupKey = "${buildImageDedupKey(item)}:preview"
+            val indexedUri = prefs.getString(dedupKey, null)
+            if (!indexedUri.isNullOrBlank()) {
+                val existingName = isMediaUriStillPresent(context, indexedUri)
+                if (!existingName.isNullOrBlank()) {
+                    return@withContext Result.success(MediaSaveOutcome.AlreadyExists(existingName))
+                } else {
+                    prefs.edit().remove(dedupKey).apply()
+                }
+            }
+
+            val isGif = item.type == WeiboMediaType.GIF
+            var lastError: Throwable? = null
+            for (candidateUrl in candidates) {
+                try {
+                    val bytes = downloadBytes(okHttpClient, candidateUrl, requireImage = true)
+                    val ext = detectImageExtension(bytes = bytes, url = candidateUrl, isGifHint = isGif)
+                    val mime = when (ext) {
+                        "gif" -> "image/gif"
+                        "png" -> "image/png"
+                        "webp" -> "image/webp"
+                        else -> "image/jpeg"
+                    }
+                    val displayName = buildDeterministicImageFileName(bytes = bytes, ext = ext)
+                    val existingUri = findExistingImageByDisplayName(context, displayName)
+                    if (existingUri != null) {
+                        prefs.edit().putString(dedupKey, existingUri.toString()).apply()
+                        return@withContext Result.success(MediaSaveOutcome.AlreadyExists(displayName))
+                    }
+                    val savedUri = insertMediaBytes(
+                        context = context,
+                        collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        relativePath = "${Environment.DIRECTORY_PICTURES}/$MEDIA_FOLDER_NAME",
+                        displayName = displayName,
+                        mimeType = mime,
+                        bytes = bytes,
+                    )
+                    prefs.edit().putString(dedupKey, savedUri.toString()).apply()
+                    return@withContext Result.success(MediaSaveOutcome.Saved(displayName))
+                } catch (t: Throwable) {
+                    lastError = t
+                }
+            }
+            Result.failure(lastError ?: IllegalStateException("保存失败"))
+        }
+    }
+
     suspend fun saveOriginalImageToGallery(
         context: Context,
         okHttpClient: OkHttpClient,

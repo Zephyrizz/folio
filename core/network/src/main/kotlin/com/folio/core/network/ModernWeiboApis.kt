@@ -250,6 +250,7 @@ interface WeiboWebAjaxApi {
         @Query("max_id_type") maxIdType: Int = 0,
         @Query("flow") flow: Int = 0,
         @Query("uid") uid: String? = null,
+        @Query("anchor_id") anchorId: String? = null,
         @Query("locale") locale: String = "zh-CN",
     ): Response<ResponseBody>
 
@@ -264,6 +265,7 @@ interface WeiboWebAjaxApi {
         @Query("count") count: Int = 20,
         @Query("max_id") maxId: String? = null,
         @Query("max_id_type") maxIdType: Int = 0,
+        @Query("anchor_id") anchorId: String? = null,
         @Query("locale") locale: String = "zh-CN",
     ): Response<ResponseBody>
 
@@ -453,6 +455,21 @@ interface WeiboWebAjaxApi {
     @GET("ajax/attitudes/toMe")
     suspend fun getAttitudesToMe(
         @Query("page") page: Int = 1,
+    ): Response<ResponseBody>
+
+    @GET("ajax/message/attitudes")
+    suspend fun getMessageAttitudes(
+        @Query("max_id") maxId: String? = null,
+    ): Response<ResponseBody>
+
+    @GET("ajax/message/cmt")
+    suspend fun getMessageComments(
+        @Query("max_id") maxId: String? = null,
+    ): Response<ResponseBody>
+
+    @GET("ajax/message/myCmt")
+    suspend fun getMessageMyComments(
+        @Query("max_id") maxId: String? = null,
     ): Response<ResponseBody>
 
     @GET("ajax/statuses/config")

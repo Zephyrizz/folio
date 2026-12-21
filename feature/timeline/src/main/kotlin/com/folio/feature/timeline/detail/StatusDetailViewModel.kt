@@ -79,6 +79,8 @@ data class StatusDetailUiState(
     val showVisibilityDialog: Boolean = false,
     val showDeleteConfirmDialog: Boolean = false,
     val anchorCommentId: String? = null,
+    val anchorRootCommentId: String? = null,
+    val activeSubCommentAnchorId: String? = null,
 )
 
 /**
@@ -96,11 +98,19 @@ class StatusDetailController(
     private val onToast: (String) -> Unit,
     openEditHistoryImmediately: Boolean = false,
     initialAnchorCommentId: String? = null,
+    initialAnchorRootCommentId: String? = null,
+    initialAnchorRootComment: WeiboComment? = null,
+    initialCommentSortMode: CommentSortMode = CommentSortMode.HOT,
 ) {
+    private var anchorRootCommentSeed: WeiboComment? = initialAnchorRootComment
+    private var autoOpenedSubAnchorKey: String? = null
+
     private val _uiState = MutableStateFlow(
         StatusDetailUiState(
             status = initialStatus,
+            commentSortMode = initialCommentSortMode,
             anchorCommentId = initialAnchorCommentId?.takeIf { it.isNotBlank() },
+            anchorRootCommentId = initialAnchorRootCommentId?.takeIf { it.isNotBlank() },
         ),
     )
     val uiState: StateFlow<StatusDetailUiState> = _uiState.asStateFlow()
@@ -227,20 +237,71 @@ class StatusDetailController(
                 if (reset) it.copy(commentsLoading = true, commentsError = null, commentsLoadMoreError = null)
                 else it.copy(commentsLoadingMore = true, commentsLoadMoreError = null)
             }
+            val anchorId = state.anchorCommentId?.takeIf { it.isNotBlank() }
+            val anchorRootId = state.anchorRootCommentId?.takeIf { it.isNotBlank() }
+            val rootAnchor = if (reset) (anchorRootId ?: anchorId) else null
+            var activeSortMode = state.commentSortMode
             val res = networkClient.fetchComments(
                 mid = state.status.mid,
                 statusUid = state.status.user.uid,
-                sortMode = state.commentSortMode,
+                sortMode = activeSortMode,
                 maxId = if (reset) null else state.commentsMaxId,
                 maxIdType = if (reset) 0 else state.commentsMaxIdType,
+                anchorId = rootAnchor,
             )
             when (res) {
                 is NetworkResult.Success -> {
-                    val page = res.data
+                    var page = res.data
+                    var merged = if (reset) page.comments else (state.comments + page.comments).distinctBy { it.id }
+
+                    fun hasAnchorMatch(list: List<WeiboComment>): Boolean {
+                        return list.any { c ->
+                            (!anchorId.isNullOrBlank() && (c.id == anchorId || c.mid == anchorId)) ||
+                                (!anchorRootId.isNullOrBlank() && (c.id == anchorRootId || c.mid == anchorRootId)) ||
+                                (!anchorId.isNullOrBlank() && c.subComments.any { it.id == anchorId || it.mid == anchorId })
+                        }
+                    }
+
+                    if (reset && !rootAnchor.isNullOrBlank() && !hasAnchorMatch(merged)) {
+                        if (activeSortMode != CommentSortMode.TIME_DESC) {
+                            val retryRes = networkClient.fetchComments(
+                                mid = state.status.mid,
+                                statusUid = state.status.user.uid,
+                                sortMode = CommentSortMode.TIME_DESC,
+                                maxId = null,
+                                maxIdType = 0,
+                                anchorId = rootAnchor,
+                            )
+                            if (retryRes is NetworkResult.Success) {
+                                activeSortMode = CommentSortMode.TIME_DESC
+                                page = retryRes.data
+                                merged = page.comments
+                            }
+                        }
+                        var scanPages = 0
+                        while (!hasAnchorMatch(merged) && page.hasMore && !page.maxId.isNullOrBlank() && scanPages < 2) {
+                            scanPages++
+                            val nextRes = networkClient.fetchComments(
+                                mid = state.status.mid,
+                                statusUid = state.status.user.uid,
+                                sortMode = activeSortMode,
+                                maxId = page.maxId,
+                                maxIdType = page.maxIdType,
+                            )
+                            if (nextRes is NetworkResult.Success) {
+                                page = nextRes.data
+                                merged = (merged + page.comments).distinctBy { it.id }
+                            } else {
+                                break
+                            }
+                        }
+                    }
+
                     _uiState.update { cur ->
-                        val merged = if (reset) page.comments else (cur.comments + page.comments).distinctBy { it.id }
+                        val nextComments = if (reset) merged else (cur.comments + page.comments).distinctBy { it.id }
                         cur.copy(
-                            comments = merged,
+                            comments = nextComments,
+                            commentSortMode = activeSortMode,
                             commentsLoading = false,
                             commentsLoadingMore = false,
                             commentsHasMore = page.hasMore,
@@ -250,6 +311,35 @@ class StatusDetailController(
                             commentsLoadMoreError = null,
                             commentFilterHint = page.filterHint ?: cur.status.commentManageHint,
                         )
+                    }
+
+                    if (reset) {
+                        val subAnchorKey = "$anchorId:$anchorRootId"
+                        if (autoOpenedSubAnchorKey != subAnchorKey) {
+                            if (!anchorId.isNullOrBlank() && !anchorRootId.isNullOrBlank() && anchorRootId != anchorId) {
+                                val rootComment = merged.firstOrNull { c ->
+                                    c.id == anchorRootId || c.mid == anchorRootId
+                                } ?: anchorRootCommentSeed
+                                    ?: WeiboComment(
+                                        id = anchorRootId,
+                                        mid = anchorRootId,
+                                        textPlain = "原评论",
+                                        user = com.folio.core.network.WeiboUser(uid = "0", screenName = "评论楼主"),
+                                    )
+                                autoOpenedSubAnchorKey = subAnchorKey
+                                openSubComments(rootComment, anchorSubCommentId = anchorId)
+                            } else if (!anchorId.isNullOrBlank()) {
+                                val parent = merged.firstOrNull { c ->
+                                    c.id != anchorId &&
+                                        c.mid != anchorId &&
+                                        c.subComments.any { it.id == anchorId || it.mid == anchorId }
+                                }
+                                if (parent != null) {
+                                    autoOpenedSubAnchorKey = subAnchorKey
+                                    openSubComments(parent, anchorSubCommentId = anchorId)
+                                }
+                            }
+                        }
                     }
                 }
                 is NetworkResult.Failure -> {
@@ -345,10 +435,11 @@ class StatusDetailController(
 
     // --- Floor-in-floor Sub-comments ---
 
-    fun openSubComments(rootComment: WeiboComment) {
+    fun openSubComments(rootComment: WeiboComment, anchorSubCommentId: String? = null) {
         _uiState.update {
             it.copy(
                 activeSubCommentRoot = rootComment,
+                activeSubCommentAnchorId = anchorSubCommentId?.takeIf { id -> id.isNotBlank() },
                 subComments = rootComment.subComments,
                 subCommentsLoading = true,
                 subCommentsHasMore = false,
@@ -360,7 +451,7 @@ class StatusDetailController(
     }
 
     fun closeSubComments() {
-        _uiState.update { it.copy(activeSubCommentRoot = null) }
+        _uiState.update { it.copy(activeSubCommentRoot = null, activeSubCommentAnchorId = null) }
     }
 
     fun loadSubComments(reset: Boolean) {
@@ -369,26 +460,56 @@ class StatusDetailController(
         if (!reset && (state.subCommentsLoading || !state.subCommentsHasMore)) return
         scope.launch {
             _uiState.update { it.copy(subCommentsLoading = true, subCommentsLoadMoreError = null) }
+            val anchorSubId = if (reset) state.activeSubCommentAnchorId?.takeIf { it.isNotBlank() } else null
             val res = networkClient.fetchSubComments(
                 commentId = root.id,
                 statusUid = state.status.user.uid,
                 maxId = if (reset) null else state.subCommentsMaxId,
                 maxIdType = if (reset) 0 else state.subCommentsMaxIdType,
+                anchorId = anchorSubId,
             )
             when (res) {
                 is NetworkResult.Success -> {
+                    var page = res.data
+                    var merged = if (reset) {
+                        page.comments.ifEmpty { root.subComments }
+                    } else {
+                        (state.subComments + page.comments).distinctBy { it.id }
+                    }
+                    if (reset && !anchorSubId.isNullOrBlank()) {
+                        var scanPages = 0
+                        while (merged.none { it.id == anchorSubId || it.mid == anchorSubId } &&
+                            page.hasMore &&
+                            !page.maxId.isNullOrBlank() &&
+                            scanPages < 3
+                        ) {
+                            scanPages++
+                            val nextRes = networkClient.fetchSubComments(
+                                commentId = root.id,
+                                statusUid = state.status.user.uid,
+                                maxId = page.maxId,
+                                maxIdType = page.maxIdType,
+                            )
+                            if (nextRes is NetworkResult.Success) {
+                                page = nextRes.data
+                                merged = (merged + page.comments).distinctBy { it.id }
+                            } else {
+                                break
+                            }
+                        }
+                    }
                     _uiState.update { cur ->
-                        val merged = if (reset) {
-                            res.data.comments.ifEmpty { root.subComments }
+                        val nextSubs = if (reset) {
+                            merged
                         } else {
-                            (cur.subComments + res.data.comments).distinctBy { it.id }
+                            (cur.subComments + page.comments).distinctBy { it.id }
                         }
                         cur.copy(
-                            subComments = merged,
+                            subComments = nextSubs,
                             subCommentsLoading = false,
-                            subCommentsHasMore = res.data.hasMore,
-                            subCommentsMaxId = res.data.maxId,
-                            subCommentsMaxIdType = res.data.maxIdType,
+                            subCommentsHasMore = page.hasMore,
+                            subCommentsMaxId = page.maxId,
+                            subCommentsMaxIdType = page.maxIdType,
                             subCommentsLoadMoreError = null,
                         )
                     }
@@ -720,14 +841,30 @@ class StatusDetailController(
         }
     }
 
-    fun setAnchorCommentId(commentId: String?) {
-        val clean = commentId?.takeIf { it.isNotBlank() }
+    fun setAnchorTarget(
+        commentId: String?,
+        rootCommentId: String? = null,
+        rootCommentSeed: WeiboComment? = null,
+    ) {
+        val cleanComment = commentId?.takeIf { it.isNotBlank() }
+        val cleanRoot = rootCommentId?.takeIf { it.isNotBlank() && it != cleanComment }
+        anchorRootCommentSeed = rootCommentSeed
+        autoOpenedSubAnchorKey = null
         _uiState.update {
             it.copy(
-                anchorCommentId = clean,
-                selectedTab = if (clean != null) StatusDetailTab.COMMENTS else it.selectedTab,
+                anchorCommentId = cleanComment,
+                anchorRootCommentId = cleanRoot,
+                activeSubCommentAnchorId = null,
+                selectedTab = if (cleanComment != null || cleanRoot != null) StatusDetailTab.COMMENTS else it.selectedTab,
             )
         }
+        if (cleanComment != null || cleanRoot != null) {
+            loadComments(reset = true)
+        }
+    }
+
+    fun setAnchorCommentId(commentId: String?) {
+        setAnchorTarget(commentId = commentId)
     }
 }
 

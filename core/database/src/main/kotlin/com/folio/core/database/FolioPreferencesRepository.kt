@@ -31,9 +31,58 @@ enum class FabMode(val label: String) {
 }
 
 enum class ImageViewQuality(val label: String, val tier: Int) {
+    AUTO("自动", -1),
     STANDARD("标清", 0),
     HIGH("高清", 1),
-    ORIGINAL("原画", 2),
+    ORIGINAL("原画", 2);
+
+    fun resolveTier(isOnWifi: Boolean): Int = when (this) {
+        AUTO -> if (isOnWifi) 2 else 0
+        STANDARD -> 0
+        HIGH -> 1
+        ORIGINAL -> 2
+    }
+}
+
+enum class HomeSwipeMode(val label: String) {
+    BOTTOM_BAR("切换底栏"),
+    TOP_BAR("切换顶栏"),
+    DISABLED("禁用横滑"),
+}
+
+enum class UnreadBadgeStyle(val label: String) {
+    NUMBER_AND_DOT("数字+红点"),
+    DOT_ONLY("仅小圆点"),
+    HIDDEN("不显示红点"),
+}
+
+enum class VideoQualityPreference(val label: String) {
+    AUTO("自动"),
+    HIGH("优先高画质"),
+    STANDARD("优先标清");
+
+    fun preferHighQuality(isOnWifi: Boolean): Boolean = when (this) {
+        AUTO -> isOnWifi
+        HIGH -> true
+        STANDARD -> false
+    }
+}
+
+enum class CommentSortPreference(val label: String) {
+    HOT("按热度"),
+    TIME("按时间"),
+}
+
+enum class UnreadBadgeCategory(val key: String, val label: String) {
+    COMMENT("comment", "评论"),
+    MENTION("mention", "@我"),
+    LIKE("like", "赞"),
+    FOLLOWER("follower", "新粉丝"),
+    DM("dm", "私聊");
+
+    companion object {
+        fun defaultKeys(): Set<String> = entries.map { it.key }.toSet()
+    }
 }
 
 enum class AccentPreset(val label: String) {
@@ -64,6 +113,48 @@ enum class ImageCornerMode(val label: String, val gridDp: Int, val singleDp: Int
     SHARP("直角", 0, 0),
     STANDARD("标准", 10, 14),
     LARGE("大圆角", 14, 18),
+}
+
+enum class CacheSizeLimit(val label: String, val maxSizeMb: Int) {
+    MB_100("100 MB", 100),
+    MB_250("250 MB", 250),
+    MB_500("500 MB", 500),
+    GB_1("1 GB", 1024),
+    MANUAL_ONLY("仅手动", 0);
+
+    val isAutoManaged: Boolean
+        get() = maxSizeMb > 0
+
+    val maxTotalBytes: Long
+        get() = if (isAutoManaged) maxSizeMb.toLong() * 1024L * 1024L else Long.MAX_VALUE
+
+    val coilDiskCacheBytes: Long
+        get() = if (isAutoManaged) {
+            (maxTotalBytes * 0.75).toLong()
+        } else {
+            2L * 1024L * 1024L * 1024L
+        }
+
+    val longImageMaxBytes: Long
+        get() = if (isAutoManaged) {
+            maxOf(24L * 1024L * 1024L, (maxTotalBytes * 0.25).toLong())
+        } else {
+            Long.MAX_VALUE
+        }
+
+    val longImageTargetBytes: Long
+        get() = if (isAutoManaged) {
+            (longImageMaxBytes * 0.80).toLong()
+        } else {
+            Long.MAX_VALUE
+        }
+
+    val webCacheHighWaterBytes: Long
+        get() = if (isAutoManaged) {
+            maxOf(64L * 1024L * 1024L, (maxTotalBytes * 0.35).toLong())
+        } else {
+            Long.MAX_VALUE
+        }
 }
 
 @Serializable
@@ -106,7 +197,23 @@ data class FolioUserPreferences(
     val recordBrowseHistory: Boolean = true,
     val detailSwipeTabsEnabled: Boolean = true,
     val showFastRepost: Boolean = false,
-    val galleryImageQuality: ImageViewQuality = ImageViewQuality.HIGH,
+    val galleryImageQuality: ImageViewQuality = ImageViewQuality.AUTO,
+    val saveOriginalImageByDefault: Boolean = true,
+    val videoQualityPreference: VideoQualityPreference = VideoQualityPreference.AUTO,
+    val defaultCommentSort: CommentSortPreference = CommentSortPreference.HOT,
+    val showAuthorBadgeInComments: Boolean = true,
+    val openLinksInExternalBrowser: Boolean = false,
+    val showStatusDividers: Boolean = true,
+    val hideHotTab: Boolean = false,
+    val hapticsEnabled: Boolean = true,
+    val homeSwipeMode: HomeSwipeMode = HomeSwipeMode.BOTTOM_BAR,
+    val doubleTapTopBarRefresh: Boolean = true,
+    val autoRefreshOnLaunch: Boolean = true,
+    val autoRefreshOnGroupSwitch: Boolean = true,
+    val refreshKeepPosition: Boolean = false,
+    val longPressLikeEnabled: Boolean = false,
+    val unreadBadgeStyle: UnreadBadgeStyle = UnreadBadgeStyle.DOT_ONLY,
+    val unreadBadgeCategories: Set<String> = UnreadBadgeCategory.defaultKeys(),
     val defaultPublishTail: String = "",
     val unreadPollingEnabled: Boolean = true,
     val dmUnreadPollingEnabled: Boolean = true,
@@ -121,6 +228,8 @@ data class FolioUserPreferences(
     val mineMenuItems: List<MineMenuItemConfig> = defaultMineMenuItems(),
     val autoCheckUpdatesEnabled: Boolean = true,
     val lastUpdateCheckAtMillis: Long = 0L,
+    val cacheSizeLimit: CacheSizeLimit = CacheSizeLimit.MB_250,
+    val lastAutoCacheCleanAtMillis: Long = 0L,
 ) {
     /** Returns the remembered group ID for [accountUid], falling back to global [selectedGroupId]. */
     fun selectedGroupForAccount(accountUid: String?): String {
@@ -199,7 +308,22 @@ class FolioPreferencesRepository(
             ?: FabMode.COMPOSE
         val galleryImageQuality = prefs[KEY_GALLERY_IMAGE_QUALITY]
             ?.let { runCatching { ImageViewQuality.valueOf(it) }.getOrNull() }
-            ?: ImageViewQuality.HIGH
+            ?: ImageViewQuality.AUTO
+        val homeSwipeMode = prefs[KEY_HOME_SWIPE_MODE]
+            ?.let { runCatching { HomeSwipeMode.valueOf(it) }.getOrNull() }
+            ?: HomeSwipeMode.BOTTOM_BAR
+        val unreadBadgeStyle = prefs[KEY_UNREAD_BADGE_STYLE]
+            ?.let { runCatching { UnreadBadgeStyle.valueOf(it) }.getOrNull() }
+            ?: UnreadBadgeStyle.DOT_ONLY
+        val videoQualityPreference = prefs[KEY_VIDEO_QUALITY_PREF]
+            ?.let { runCatching { VideoQualityPreference.valueOf(it) }.getOrNull() }
+            ?: VideoQualityPreference.AUTO
+        val defaultCommentSort = prefs[KEY_DEFAULT_COMMENT_SORT]
+            ?.let { runCatching { CommentSortPreference.valueOf(it) }.getOrNull() }
+            ?: CommentSortPreference.HOT
+        val unreadBadgeCategories = prefs[KEY_UNREAD_BADGE_CATEGORIES_JSON]
+            ?.let { raw -> runCatching { json.decodeFromString<Set<String>>(raw) }.getOrNull() }
+            ?: UnreadBadgeCategory.defaultKeys()
         val accentPreset = prefs[KEY_ACCENT_PRESET]
             ?.let { runCatching { AccentPreset.valueOf(it) }.getOrNull() }
             ?: AccentPreset.CLASSIC_GALLERY
@@ -215,6 +339,9 @@ class FolioPreferencesRepository(
         val imageCornerMode = prefs[KEY_IMAGE_CORNER]
             ?.let { runCatching { ImageCornerMode.valueOf(it) }.getOrNull() }
             ?: ImageCornerMode.STANDARD
+        val cacheSizeLimit = prefs[KEY_CACHE_SIZE_LIMIT]
+            ?.let { runCatching { CacheSizeLimit.valueOf(it) }.getOrNull() }
+            ?: CacheSizeLimit.MB_250
         val drawerItems = prefs[KEY_DRAWER_ITEMS_JSON]
             ?.let { raw -> runCatching { json.decodeFromString<List<DrawerItemConfig>>(raw) }.getOrNull() }
             ?.takeIf { it.isNotEmpty() }
@@ -254,6 +381,22 @@ class FolioPreferencesRepository(
             detailSwipeTabsEnabled = prefs[KEY_DETAIL_SWIPE_TABS] ?: true,
             showFastRepost = prefs[KEY_SHOW_FAST_REPOST] ?: false,
             galleryImageQuality = galleryImageQuality,
+            saveOriginalImageByDefault = prefs[KEY_SAVE_ORIGINAL_IMAGE] ?: true,
+            videoQualityPreference = videoQualityPreference,
+            defaultCommentSort = defaultCommentSort,
+            showAuthorBadgeInComments = prefs[KEY_SHOW_AUTHOR_BADGE_IN_COMMENTS] ?: true,
+            openLinksInExternalBrowser = prefs[KEY_OPEN_LINKS_EXTERNAL] ?: false,
+            showStatusDividers = prefs[KEY_SHOW_STATUS_DIVIDERS] ?: true,
+            hideHotTab = prefs[KEY_HIDE_HOT_TAB] ?: false,
+            hapticsEnabled = prefs[KEY_HAPTICS_ENABLED] ?: true,
+            homeSwipeMode = homeSwipeMode,
+            doubleTapTopBarRefresh = prefs[KEY_DOUBLE_TAP_TOP_BAR_REFRESH] ?: true,
+            autoRefreshOnLaunch = prefs[KEY_AUTO_REFRESH_ON_LAUNCH] ?: true,
+            autoRefreshOnGroupSwitch = prefs[KEY_AUTO_REFRESH_ON_GROUP_SWITCH] ?: true,
+            refreshKeepPosition = prefs[KEY_REFRESH_KEEP_POSITION] ?: false,
+            longPressLikeEnabled = prefs[KEY_LONG_PRESS_LIKE] ?: false,
+            unreadBadgeStyle = unreadBadgeStyle,
+            unreadBadgeCategories = unreadBadgeCategories,
             defaultPublishTail = prefs[KEY_DEFAULT_PUBLISH_TAIL] ?: "",
             unreadPollingEnabled = prefs[KEY_UNREAD_POLLING_ENABLED] ?: true,
             dmUnreadPollingEnabled = prefs[KEY_DM_UNREAD_POLLING_ENABLED] ?: true,
@@ -268,6 +411,8 @@ class FolioPreferencesRepository(
             mineMenuItems = mineMenuItems,
             autoCheckUpdatesEnabled = prefs[KEY_AUTO_CHECK_UPDATES] ?: true,
             lastUpdateCheckAtMillis = prefs[KEY_LAST_UPDATE_CHECK_MS] ?: 0L,
+            cacheSizeLimit = cacheSizeLimit,
+            lastAutoCacheCleanAtMillis = prefs[KEY_LAST_AUTO_CACHE_CLEAN_MS] ?: 0L,
         )
     }
 
@@ -344,6 +489,72 @@ class FolioPreferencesRepository(
 
     suspend fun setGalleryImageQuality(quality: ImageViewQuality) {
         context.folioDataStore.edit { it[KEY_GALLERY_IMAGE_QUALITY] = quality.name }
+    }
+
+    suspend fun setSaveOriginalImageByDefault(enabled: Boolean) {
+        context.folioDataStore.edit { it[KEY_SAVE_ORIGINAL_IMAGE] = enabled }
+    }
+
+    suspend fun setVideoQualityPreference(pref: VideoQualityPreference) {
+        context.folioDataStore.edit { it[KEY_VIDEO_QUALITY_PREF] = pref.name }
+    }
+
+    suspend fun setDefaultCommentSort(pref: CommentSortPreference) {
+        context.folioDataStore.edit { it[KEY_DEFAULT_COMMENT_SORT] = pref.name }
+    }
+
+    suspend fun setShowAuthorBadgeInComments(enabled: Boolean) {
+        context.folioDataStore.edit { it[KEY_SHOW_AUTHOR_BADGE_IN_COMMENTS] = enabled }
+    }
+
+    suspend fun setOpenLinksInExternalBrowser(enabled: Boolean) {
+        context.folioDataStore.edit { it[KEY_OPEN_LINKS_EXTERNAL] = enabled }
+    }
+
+    suspend fun setShowStatusDividers(enabled: Boolean) {
+        context.folioDataStore.edit { it[KEY_SHOW_STATUS_DIVIDERS] = enabled }
+    }
+
+    suspend fun setHideHotTab(enabled: Boolean) {
+        context.folioDataStore.edit { it[KEY_HIDE_HOT_TAB] = enabled }
+    }
+
+    suspend fun setHapticsEnabled(enabled: Boolean) {
+        context.folioDataStore.edit { it[KEY_HAPTICS_ENABLED] = enabled }
+    }
+
+    suspend fun setHomeSwipeMode(mode: HomeSwipeMode) {
+        context.folioDataStore.edit { it[KEY_HOME_SWIPE_MODE] = mode.name }
+    }
+
+    suspend fun setDoubleTapTopBarRefresh(enabled: Boolean) {
+        context.folioDataStore.edit { it[KEY_DOUBLE_TAP_TOP_BAR_REFRESH] = enabled }
+    }
+
+    suspend fun setAutoRefreshOnLaunch(enabled: Boolean) {
+        context.folioDataStore.edit { it[KEY_AUTO_REFRESH_ON_LAUNCH] = enabled }
+    }
+
+    suspend fun setAutoRefreshOnGroupSwitch(enabled: Boolean) {
+        context.folioDataStore.edit { it[KEY_AUTO_REFRESH_ON_GROUP_SWITCH] = enabled }
+    }
+
+    suspend fun setRefreshKeepPosition(enabled: Boolean) {
+        context.folioDataStore.edit { it[KEY_REFRESH_KEEP_POSITION] = enabled }
+    }
+
+    suspend fun setLongPressLikeEnabled(enabled: Boolean) {
+        context.folioDataStore.edit { it[KEY_LONG_PRESS_LIKE] = enabled }
+    }
+
+    suspend fun setUnreadBadgeStyle(style: UnreadBadgeStyle) {
+        context.folioDataStore.edit { it[KEY_UNREAD_BADGE_STYLE] = style.name }
+    }
+
+    suspend fun setUnreadBadgeCategories(categories: Set<String>) {
+        val valid = UnreadBadgeCategory.defaultKeys()
+        val filtered = categories.intersect(valid)
+        context.folioDataStore.edit { it[KEY_UNREAD_BADGE_CATEGORIES_JSON] = json.encodeToString(filtered) }
     }
 
     suspend fun setDefaultPublishTail(tail: String) {
@@ -445,6 +656,15 @@ class FolioPreferencesRepository(
         context.folioDataStore.edit { it[KEY_LAST_UPDATE_CHECK_MS] = timestampMillis }
     }
 
+    suspend fun setCacheSizeLimit(limit: CacheSizeLimit) {
+        context.folioDataStore.edit { it[KEY_CACHE_SIZE_LIMIT] = limit.name }
+        syncCacheSizeLimitMirror(context, limit)
+    }
+
+    suspend fun setLastAutoCacheCleanAtMillis(timestampMillis: Long) {
+        context.folioDataStore.edit { it[KEY_LAST_AUTO_CACHE_CLEAN_MS] = timestampMillis }
+    }
+
     suspend fun restoreFromBackup(snapshot: FolioBackupPreferences) {
         val themeMode = runCatching { ThemeMode.valueOf(snapshot.themeMode) }.getOrDefault(ThemeMode.SYSTEM)
         val accentPreset = runCatching { AccentPreset.valueOf(snapshot.accentPreset) }.getOrDefault(AccentPreset.CLASSIC_GALLERY)
@@ -453,7 +673,14 @@ class FolioPreferencesRepository(
         val avatarShape = runCatching { AvatarShapeMode.valueOf(snapshot.avatarShapeMode) }.getOrDefault(AvatarShapeMode.CIRCLE)
         val imageCorner = runCatching { ImageCornerMode.valueOf(snapshot.imageCornerMode) }.getOrDefault(ImageCornerMode.STANDARD)
         val fabMode = runCatching { FabMode.valueOf(snapshot.fabMode) }.getOrDefault(FabMode.COMPOSE)
-        val galleryQuality = runCatching { ImageViewQuality.valueOf(snapshot.galleryImageQuality) }.getOrDefault(ImageViewQuality.HIGH)
+        val galleryQuality = runCatching { ImageViewQuality.valueOf(snapshot.galleryImageQuality) }.getOrDefault(ImageViewQuality.AUTO)
+        val homeSwipeMode = runCatching { HomeSwipeMode.valueOf(snapshot.homeSwipeMode) }.getOrDefault(HomeSwipeMode.BOTTOM_BAR)
+        val unreadBadgeStyle = runCatching { UnreadBadgeStyle.valueOf(snapshot.unreadBadgeStyle) }.getOrDefault(UnreadBadgeStyle.DOT_ONLY)
+        val videoQualityPref = runCatching { VideoQualityPreference.valueOf(snapshot.videoQualityPreference) }.getOrDefault(VideoQualityPreference.AUTO)
+        val commentSortPref = runCatching { CommentSortPreference.valueOf(snapshot.defaultCommentSort) }.getOrDefault(CommentSortPreference.HOT)
+        val cacheSizeLimit = runCatching { CacheSizeLimit.valueOf(snapshot.cacheSizeLimit) }.getOrDefault(CacheSizeLimit.MB_250)
+        val validCategories = UnreadBadgeCategory.defaultKeys()
+        val badgeCategories = snapshot.unreadBadgeCategories.intersect(validCategories)
         val normalizedMine = FolioUserPreferences.normalizeMineMenuItems(snapshot.mineMenuItems)
 
         context.folioDataStore.edit { prefs ->
@@ -474,6 +701,22 @@ class FolioPreferencesRepository(
             prefs[KEY_DETAIL_SWIPE_TABS] = snapshot.detailSwipeTabsEnabled
             prefs[KEY_SHOW_FAST_REPOST] = snapshot.showFastRepost
             prefs[KEY_GALLERY_IMAGE_QUALITY] = galleryQuality.name
+            prefs[KEY_SAVE_ORIGINAL_IMAGE] = snapshot.saveOriginalImageByDefault
+            prefs[KEY_VIDEO_QUALITY_PREF] = videoQualityPref.name
+            prefs[KEY_DEFAULT_COMMENT_SORT] = commentSortPref.name
+            prefs[KEY_SHOW_AUTHOR_BADGE_IN_COMMENTS] = snapshot.showAuthorBadgeInComments
+            prefs[KEY_OPEN_LINKS_EXTERNAL] = snapshot.openLinksInExternalBrowser
+            prefs[KEY_SHOW_STATUS_DIVIDERS] = snapshot.showStatusDividers
+            prefs[KEY_HIDE_HOT_TAB] = snapshot.hideHotTab
+            prefs[KEY_HAPTICS_ENABLED] = snapshot.hapticsEnabled
+            prefs[KEY_HOME_SWIPE_MODE] = homeSwipeMode.name
+            prefs[KEY_DOUBLE_TAP_TOP_BAR_REFRESH] = snapshot.doubleTapTopBarRefresh
+            prefs[KEY_AUTO_REFRESH_ON_LAUNCH] = snapshot.autoRefreshOnLaunch
+            prefs[KEY_AUTO_REFRESH_ON_GROUP_SWITCH] = snapshot.autoRefreshOnGroupSwitch
+            prefs[KEY_REFRESH_KEEP_POSITION] = snapshot.refreshKeepPosition
+            prefs[KEY_LONG_PRESS_LIKE] = snapshot.longPressLikeEnabled
+            prefs[KEY_UNREAD_BADGE_STYLE] = unreadBadgeStyle.name
+            prefs[KEY_UNREAD_BADGE_CATEGORIES_JSON] = json.encodeToString(badgeCategories)
             prefs[KEY_DEFAULT_PUBLISH_TAIL] = snapshot.defaultPublishTail
             prefs[KEY_UNREAD_POLLING_ENABLED] = snapshot.unreadPollingEnabled
             prefs[KEY_UNREAD_POLLING_INTERVAL] = snapshot.unreadPollingIntervalMinutes.coerceIn(15, 60)
@@ -483,10 +726,32 @@ class FolioPreferencesRepository(
             prefs[KEY_STATUS_FONT_SIZE_SP] = snapshot.statusFontSizeSp.coerceIn(13, 22)
             prefs[KEY_MINE_MENU_ITEMS_JSON] = json.encodeToString(normalizedMine)
             prefs[KEY_AUTO_CHECK_UPDATES] = snapshot.autoCheckUpdatesEnabled
+            prefs[KEY_CACHE_SIZE_LIMIT] = cacheSizeLimit.name
         }
+        syncCacheSizeLimitMirror(context, cacheSizeLimit)
     }
 
     companion object {
+        private const val CACHE_POLICY_SYNC_PREFS = "folio_cache_policy_sync"
+        private const val SYNC_KEY_CACHE_SIZE_LIMIT = "cache_size_limit"
+
+        fun readCacheSizeLimitSync(context: Context): CacheSizeLimit {
+            val raw = context.applicationContext
+                .getSharedPreferences(CACHE_POLICY_SYNC_PREFS, Context.MODE_PRIVATE)
+                .getString(SYNC_KEY_CACHE_SIZE_LIMIT, null)
+            return raw
+                ?.let { runCatching { CacheSizeLimit.valueOf(it) }.getOrNull() }
+                ?: CacheSizeLimit.MB_250
+        }
+
+        fun syncCacheSizeLimitMirror(context: Context, limit: CacheSizeLimit) {
+            context.applicationContext
+                .getSharedPreferences(CACHE_POLICY_SYNC_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(SYNC_KEY_CACHE_SIZE_LIMIT, limit.name)
+                .apply()
+        }
+
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         private val KEY_ACCENT_PRESET = stringPreferencesKey("accent_preset")
@@ -512,6 +777,22 @@ class FolioPreferencesRepository(
         private val KEY_DETAIL_SWIPE_TABS = booleanPreferencesKey("detail_swipe_tabs_enabled")
         private val KEY_SHOW_FAST_REPOST = booleanPreferencesKey("show_fast_repost")
         private val KEY_GALLERY_IMAGE_QUALITY = stringPreferencesKey("gallery_image_quality")
+        private val KEY_SAVE_ORIGINAL_IMAGE = booleanPreferencesKey("save_original_image_by_default")
+        private val KEY_VIDEO_QUALITY_PREF = stringPreferencesKey("video_quality_preference")
+        private val KEY_DEFAULT_COMMENT_SORT = stringPreferencesKey("default_comment_sort")
+        private val KEY_SHOW_AUTHOR_BADGE_IN_COMMENTS = booleanPreferencesKey("show_author_badge_in_comments")
+        private val KEY_OPEN_LINKS_EXTERNAL = booleanPreferencesKey("open_links_in_external_browser")
+        private val KEY_SHOW_STATUS_DIVIDERS = booleanPreferencesKey("show_status_dividers")
+        private val KEY_HIDE_HOT_TAB = booleanPreferencesKey("hide_hot_tab")
+        private val KEY_HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
+        private val KEY_HOME_SWIPE_MODE = stringPreferencesKey("home_swipe_mode")
+        private val KEY_DOUBLE_TAP_TOP_BAR_REFRESH = booleanPreferencesKey("double_tap_top_bar_refresh")
+        private val KEY_AUTO_REFRESH_ON_LAUNCH = booleanPreferencesKey("auto_refresh_on_launch")
+        private val KEY_AUTO_REFRESH_ON_GROUP_SWITCH = booleanPreferencesKey("auto_refresh_on_group_switch")
+        private val KEY_REFRESH_KEEP_POSITION = booleanPreferencesKey("refresh_keep_position")
+        private val KEY_LONG_PRESS_LIKE = booleanPreferencesKey("long_press_like_enabled")
+        private val KEY_UNREAD_BADGE_STYLE = stringPreferencesKey("unread_badge_style")
+        private val KEY_UNREAD_BADGE_CATEGORIES_JSON = stringPreferencesKey("unread_badge_categories_json")
         private val KEY_DEFAULT_PUBLISH_TAIL = stringPreferencesKey("default_publish_tail")
         private val KEY_UNREAD_POLLING_ENABLED = booleanPreferencesKey("unread_polling_enabled")
         private val KEY_DM_UNREAD_POLLING_ENABLED = booleanPreferencesKey("dm_unread_polling_enabled")
@@ -524,5 +805,7 @@ class FolioPreferencesRepository(
         private val KEY_LAST_NOTIFIED_UNREAD = stringPreferencesKey("last_notified_unread_fingerprint")
         private val KEY_AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates_enabled")
         private val KEY_LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_at_millis")
+        private val KEY_CACHE_SIZE_LIMIT = stringPreferencesKey("cache_size_limit")
+        private val KEY_LAST_AUTO_CACHE_CLEAN_MS = longPreferencesKey("last_auto_cache_clean_at_millis")
     }
 }

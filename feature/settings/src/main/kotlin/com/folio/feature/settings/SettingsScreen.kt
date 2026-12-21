@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,7 +30,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Block
-import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
@@ -56,6 +57,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -71,7 +74,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.folio.core.database.AccentPreset
 import com.folio.core.database.AvatarShapeMode
+import com.folio.core.database.CacheSizeLimit
+import com.folio.core.database.CommentSortPreference
 import com.folio.core.database.FabMode
+import com.folio.core.database.HomeSwipeMode
 import com.folio.core.database.ImageCornerMode
 import com.folio.core.database.ImageViewQuality
 import com.folio.core.database.LineSpacingMode
@@ -79,6 +85,9 @@ import com.folio.core.database.MineMenuItemConfig
 import com.folio.core.database.FolioUserPreferences
 import com.folio.core.database.ThemeMode
 import com.folio.core.database.TimeFormatMode
+import com.folio.core.database.UnreadBadgeCategory
+import com.folio.core.database.UnreadBadgeStyle
+import com.folio.core.database.VideoQualityPreference
 import com.folio.core.ui.FolioDesign
 import com.folio.core.ui.FolioGroupedCard
 import com.folio.core.ui.FolioGroupedRow
@@ -89,6 +98,7 @@ import com.folio.core.ui.rememberFolioHaptics
 import com.folio.core.ui.folioRecessedWell
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     preferences: FolioUserPreferences,
@@ -113,6 +123,22 @@ fun SettingsScreen(
     onAvatarShapeChange: (AvatarShapeMode) -> Unit,
     onImageCornerChange: (ImageCornerMode) -> Unit,
     onGalleryImageQualityChange: (ImageViewQuality) -> Unit,
+    onSaveOriginalImageChange: (Boolean) -> Unit = {},
+    onVideoQualityPrefChange: (VideoQualityPreference) -> Unit = {},
+    onDefaultCommentSortChange: (CommentSortPreference) -> Unit = {},
+    onShowAuthorBadgeInCommentsChange: (Boolean) -> Unit = {},
+    onOpenLinksExternalChange: (Boolean) -> Unit = {},
+    onShowStatusDividersChange: (Boolean) -> Unit = {},
+    onHideHotTabChange: (Boolean) -> Unit = {},
+    onHapticsEnabledChange: (Boolean) -> Unit = {},
+    onHomeSwipeModeChange: (HomeSwipeMode) -> Unit = {},
+    onDoubleTapTopBarRefreshChange: (Boolean) -> Unit = {},
+    onAutoRefreshOnLaunchChange: (Boolean) -> Unit = {},
+    onAutoRefreshOnGroupSwitchChange: (Boolean) -> Unit = {},
+    onRefreshKeepPositionChange: (Boolean) -> Unit = {},
+    onLongPressLikeChange: (Boolean) -> Unit = {},
+    onUnreadBadgeStyleChange: (UnreadBadgeStyle) -> Unit = {},
+    onUnreadBadgeCategoriesChange: (Set<String>) -> Unit = {},
     onShowHotSearchChange: (Boolean) -> Unit = {},
     onBrowserTextZoomChange: (Int) -> Unit,
     onDefaultPublishTailChange: (String) -> Unit,
@@ -132,6 +158,7 @@ fun SettingsScreen(
     onClearSearchHistory: () -> Unit,
     onInspectCache: suspend () -> CacheBreakdown,
     onClearCache: suspend () -> Long,
+    onCacheSizeLimitChange: suspend (CacheSizeLimit) -> Unit = {},
     onRequestExportBackup: (passphrase: String) -> Unit,
     onRequestImportBackup: () -> Unit,
     onAutoCheckUpdatesChange: (Boolean) -> Unit = {},
@@ -152,6 +179,8 @@ fun SettingsScreen(
     var cacheBreakdown by remember { mutableStateOf<CacheBreakdown?>(null) }
     var cacheWorking by remember { mutableStateOf(false) }
     var cacheMessage by remember { mutableStateOf<String?>(null) }
+    var aboutTapCount by remember { mutableIntStateOf(0) }
+    var lastAboutTapMs by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(Unit) {
         cacheBreakdown = onInspectCache()
@@ -364,9 +393,36 @@ fun SettingsScreen(
                             title = "定制「我的」页入口",
                             subtitle = "调整排序与隐藏不常用入口",
                             leadingIcon = Icons.Rounded.Tune,
-                            showDivider = false,
                             onClick = { showMineEditor = true },
                         )
+
+                        FolioGroupedRow(
+                            title = "显示微博分割线",
+                            subtitle = "关闭后卡片之间保持纯粹画廊留白",
+                            showChevron = false,
+                            showDivider = expert,
+                            trailingContent = {
+                                FolioSwitch(
+                                    checked = preferences.showStatusDividers,
+                                    onCheckedChange = onShowStatusDividersChange,
+                                )
+                            },
+                        )
+
+                        if (expert) {
+                            FolioGroupedRow(
+                                title = "隐藏首页「热门」板块",
+                                subtitle = "开启后顶栏仅保留关注列表",
+                                showChevron = false,
+                                showDivider = false,
+                                trailingContent = {
+                                    FolioSwitch(
+                                        checked = preferences.hideHotTab,
+                                        onCheckedChange = onHideHotTabChange,
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -477,18 +533,25 @@ fun SettingsScreen(
                         }
                         FolioHairlineDivider(modifier = Modifier.padding(start = 16.dp))
 
-                        // Gallery image quality
+                        // Image quality (unified feed + gallery)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                text = "点开大图默认清晰度",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                                color = tokens.inkPrimary,
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "图片加载质量",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = tokens.inkPrimary,
+                                )
+                                Text(
+                                    text = "自动：Wi-Fi 下加载原画，移动数据下加载压缩图",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.inkSecondary,
+                                )
+                            }
                             PillOptionRow(
                                 options = ImageViewQuality.entries,
                                 selected = preferences.galleryImageQuality,
@@ -496,6 +559,48 @@ fun SettingsScreen(
                                 onSelect = {
                                     haptics.tick()
                                     onGalleryImageQualityChange(it)
+                                },
+                            )
+                        }
+                        FolioHairlineDivider(modifier = Modifier.padding(start = 16.dp))
+
+                        FolioGroupedRow(
+                            title = "保存图片时默认保存原图",
+                            subtitle = "开启后无论浏览清晰度如何，保存时一律下载原图",
+                            showChevron = false,
+                            trailingContent = {
+                                FolioSwitch(
+                                    checked = preferences.saveOriginalImageByDefault,
+                                    onCheckedChange = onSaveOriginalImageChange,
+                                )
+                            },
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "视频默认清晰度",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = tokens.inkPrimary,
+                                )
+                                Text(
+                                    text = "自动：Wi-Fi 下优先高画质，移动数据下优先标清",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.inkSecondary,
+                                )
+                            }
+                            PillOptionRow(
+                                options = VideoQualityPreference.entries,
+                                selected = preferences.videoQualityPreference,
+                                labelOf = { it.label },
+                                onSelect = {
+                                    haptics.tick()
+                                    onVideoQualityPrefChange(it)
                                 },
                             )
                         }
@@ -586,8 +691,63 @@ fun SettingsScreen(
                                 title = "默认发博小尾巴",
                                 leadingIcon = Icons.Rounded.Edit,
                                 trailingText = preferences.defaultPublishTail.ifBlank { "无" },
-                                showDivider = false,
                                 onClick = { showTailDialog = true },
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "评论区默认排序",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = tokens.inkPrimary,
+                                )
+                                PillOptionRow(
+                                    options = CommentSortPreference.entries,
+                                    selected = preferences.defaultCommentSort,
+                                    labelOf = { it.label },
+                                    onSelect = {
+                                        haptics.tick()
+                                        onDefaultCommentSortChange(it)
+                                    },
+                                )
+                            }
+                            FolioHairlineDivider(modifier = Modifier.padding(start = 16.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "外部链接默认打开方式",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = tokens.inkPrimary,
+                                )
+                                PillOptionRow(
+                                    options = listOf(false, true),
+                                    selected = preferences.openLinksInExternalBrowser,
+                                    labelOf = { if (it) "系统浏览器" else "内置浏览器" },
+                                    onSelect = {
+                                        haptics.tick()
+                                        onOpenLinksExternalChange(it)
+                                    },
+                                )
+                            }
+                            FolioHairlineDivider(modifier = Modifier.padding(start = 16.dp))
+                            FolioGroupedRow(
+                                title = "评论区显示博主标识",
+                                subtitle = "在评论与楼中楼中用强调色小胶囊标出博主",
+                                showChevron = false,
+                                showDivider = false,
+                                trailingContent = {
+                                    FolioSwitch(
+                                        checked = preferences.showAuthorBadgeInComments,
+                                        onCheckedChange = onShowAuthorBadgeInCommentsChange,
+                                    )
+                                },
                             )
                         }
                     }
@@ -631,6 +791,41 @@ fun SettingsScreen(
                         FolioHairlineDivider(modifier = Modifier.padding(start = 16.dp))
 
                         FolioGroupedRow(
+                            title = "震动反馈",
+                            subtitle = "关闭后禁用全应用线性马达触感反馈",
+                            showChevron = false,
+                            trailingContent = {
+                                FolioSwitch(
+                                    checked = preferences.hapticsEnabled,
+                                    onCheckedChange = onHapticsEnabledChange,
+                                )
+                            },
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "首页左右滑动切换",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                color = tokens.inkPrimary,
+                            )
+                            PillOptionRow(
+                                options = HomeSwipeMode.entries,
+                                selected = preferences.homeSwipeMode,
+                                labelOf = { it.label },
+                                onSelect = {
+                                    haptics.tick()
+                                    onHomeSwipeModeChange(it)
+                                },
+                            )
+                        }
+                        FolioHairlineDivider(modifier = Modifier.padding(start = 16.dp))
+
+                        FolioGroupedRow(
                             title = "下滑自动隐藏顶栏与底栏",
                             subtitle = "上滑或回到顶部立即恢复",
                             showChevron = false,
@@ -638,6 +833,18 @@ fun SettingsScreen(
                                 FolioSwitch(
                                     checked = preferences.autoHideBarsOnScroll,
                                     onCheckedChange = onAutoHideBarsChange,
+                                )
+                            },
+                        )
+
+                        FolioGroupedRow(
+                            title = "双击顶栏自动刷新",
+                            subtitle = "关闭后双击顶栏仅回到顶部",
+                            showChevron = false,
+                            trailingContent = {
+                                FolioSwitch(
+                                    checked = preferences.doubleTapTopBarRefresh,
+                                    onCheckedChange = onDoubleTapTopBarRefreshChange,
                                 )
                             },
                         )
@@ -656,6 +863,61 @@ fun SettingsScreen(
                         )
 
                         if (expert) {
+                            FolioGroupedRow(
+                                title = "打开 App 时自动刷新",
+                                subtitle = "关闭后启动优先停留在上次缓存",
+                                showChevron = false,
+                                trailingContent = {
+                                    FolioSwitch(
+                                        checked = preferences.autoRefreshOnLaunch,
+                                        onCheckedChange = onAutoRefreshOnLaunchChange,
+                                    )
+                                },
+                            )
+                            FolioGroupedRow(
+                                title = "切换分组时自动刷新",
+                                subtitle = "关闭后优先显示该分组本地缓存",
+                                showChevron = false,
+                                trailingContent = {
+                                    FolioSwitch(
+                                        checked = preferences.autoRefreshOnGroupSwitch,
+                                        onCheckedChange = onAutoRefreshOnGroupSwitchChange,
+                                    )
+                                },
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "刷新后阅读位置",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = tokens.inkPrimary,
+                                )
+                                PillOptionRow(
+                                    options = listOf(false, true),
+                                    selected = preferences.refreshKeepPosition,
+                                    labelOf = { if (it) "停原位并提示新微博" else "回到顶部看最新" },
+                                    onSelect = {
+                                        haptics.tick()
+                                        onRefreshKeepPositionChange(it)
+                                    },
+                                )
+                            }
+                            FolioHairlineDivider(modifier = Modifier.padding(start = 16.dp))
+                            FolioGroupedRow(
+                                title = "长按点赞防误触",
+                                subtitle = "开启后需长按点赞图标触发，避免误点",
+                                showChevron = false,
+                                trailingContent = {
+                                    FolioSwitch(
+                                        checked = preferences.longPressLikeEnabled,
+                                        onCheckedChange = onLongPressLikeChange,
+                                    )
+                                },
+                            )
                             FolioGroupedRow(
                                 title = "仅滑停时加载图片",
                                 subtitle = "快速滑动信息流时暂缓加载图片以省流",
@@ -768,6 +1030,59 @@ fun SettingsScreen(
                             FolioHairlineDivider(modifier = Modifier.padding(start = 16.dp))
                         }
 
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "未读红点样式",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                color = tokens.inkPrimary,
+                            )
+                            PillOptionRow(
+                                options = UnreadBadgeStyle.entries,
+                                selected = preferences.unreadBadgeStyle,
+                                labelOf = { it.label },
+                                onSelect = {
+                                    haptics.tick()
+                                    onUnreadBadgeStyleChange(it)
+                                },
+                            )
+                            if (preferences.unreadBadgeStyle != UnreadBadgeStyle.HIDDEN) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "红点提醒类型",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.inkSecondary,
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    UnreadBadgeCategory.entries.forEach { cat ->
+                                        val enabled = cat.key in preferences.unreadBadgeCategories
+                                        FolioTactilePillButton(
+                                            text = cat.label,
+                                            accent = enabled,
+                                            height = 30.dp,
+                                            onClick = {
+                                                haptics.tick()
+                                                val next = if (enabled) {
+                                                    preferences.unreadBadgeCategories - cat.key
+                                                } else {
+                                                    preferences.unreadBadgeCategories + cat.key
+                                                }
+                                                onUnreadBadgeCategoriesChange(next)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        FolioHairlineDivider(modifier = Modifier.padding(start = 16.dp))
+
                         val breakdown = cacheBreakdown
                         val totalText = when {
                             cacheWorking -> "清理中…"
@@ -776,10 +1091,11 @@ fun SettingsScreen(
                         }
                         val detailSubtitle = if (breakdown != null) {
                             "图片 ${CacheStorageManager.formatBytes(breakdown.imageCacheBytes)} · " +
+                                "长图 ${CacheStorageManager.formatBytes(breakdown.longImageCacheBytes)} · " +
                                 "网页 ${CacheStorageManager.formatBytes(breakdown.webCacheBytes)} · " +
-                                "临时残留 ${CacheStorageManager.formatBytes(breakdown.composerOrphanBytes)}"
+                                "临时 ${CacheStorageManager.formatBytes(breakdown.tempResidualBytes)}"
                         } else {
-                            "不会影响账号、草稿箱、黑名单与设置"
+                            "不会影响账号、草稿箱、黑名单、离线表情与设置"
                         }
                         FolioGroupedRow(
                             title = "清理媒体与网页缓存",
@@ -795,6 +1111,36 @@ fun SettingsScreen(
                         )
 
                         if (expert) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "自动清理缓存上限",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = tokens.inkPrimary,
+                                )
+                                Text(
+                                    text = "超限时启动自动裁剪最旧缓存；不清除账号与离线表情",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.inkSecondary,
+                                )
+                                PillOptionRow(
+                                    options = CacheSizeLimit.entries,
+                                    selected = preferences.cacheSizeLimit,
+                                    labelOf = { it.label },
+                                    onSelect = { selected ->
+                                        haptics.tick()
+                                        scope.launch {
+                                            onCacheSizeLimitChange(selected)
+                                            cacheBreakdown = onInspectCache()
+                                        }
+                                    },
+                                )
+                            }
+                            FolioHairlineDivider(modifier = Modifier.padding(start = 16.dp))
                             FolioGroupedRow(
                                 title = "记录微博浏览历史",
                                 leadingIcon = Icons.Rounded.History,
@@ -849,7 +1195,7 @@ fun SettingsScreen(
                         )
                         FolioGroupedRow(
                             title = "导入加密配置",
-                            subtitle = "从 .foliobackup（兼容旧版 .snextbackup）文件还原换机或重装前的配置",
+                            subtitle = "从 .foliobackup 文件还原换机或重装前的配置",
                             leadingIcon = Icons.Rounded.Download,
                             onClick = onRequestImportBackup,
                         )
@@ -877,20 +1223,28 @@ fun SettingsScreen(
                         )
                         FolioGroupedRow(
                             title = "关于 Folio",
-                            subtitle = "版本 $appVersionName · Android 16 (API 36) 合规架构",
+                            subtitle = if (aboutTapCount in 4..6) {
+                                "再连点 ${7 - aboutTapCount} 次开启协议诊断"
+                            } else {
+                                "版本 $appVersionName · Android 16 (API 36) 合规架构"
+                            },
                             leadingIcon = Icons.Rounded.Info,
                             showChevron = false,
-                            showDivider = expert,
+                            showDivider = false,
+                            onClick = {
+                                val now = System.currentTimeMillis()
+                                val nextCount = if (now - lastAboutTapMs <= 2000L) aboutTapCount + 1 else 1
+                                lastAboutTapMs = now
+                                if (nextCount >= 7) {
+                                    aboutTapCount = 0
+                                    haptics.confirm()
+                                    onOpenM05Diagnostics()
+                                } else {
+                                    aboutTapCount = nextCount
+                                    if (nextCount >= 4) haptics.tick()
+                                }
+                            },
                         )
-                        if (expert) {
-                            FolioGroupedRow(
-                                title = "M0.5 协议诊断",
-                                subtitle = "接口通道探测与调试工具",
-                                leadingIcon = Icons.Rounded.BugReport,
-                                showDivider = false,
-                                onClick = onOpenM05Diagnostics,
-                            )
-                        }
                     }
                 }
             }
@@ -947,11 +1301,11 @@ fun SettingsScreen(
             text = {
                 Text(
                     text = buildString {
-                        append("将清理图片/动图缓存、网页缓存与发博残留临时文件")
+                        append("将清理图片/动图缓存、超长图缓存、网页缓存与临时残留文件")
                         if (current != null) {
                             append("（共 ${CacheStorageManager.formatBytes(current.totalBytes)}）")
                         }
-                        append("。\n\n账号登录态、草稿箱内容、本地黑名单与个人设置不会被删除。")
+                        append("。\n\n账号登录态、草稿箱内容、本地黑名单、离线表情与个人设置不会被删除。")
                     },
                     color = tokens.inkSecondary,
                 )
@@ -1219,6 +1573,9 @@ private fun ReadingLivePreviewCard(preferences: FolioUserPreferences) {
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
         )
+        if (preferences.showStatusDividers) {
+            FolioHairlineDivider(modifier = Modifier.padding(top = 4.dp))
+        }
     }
 }
 

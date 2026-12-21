@@ -41,6 +41,22 @@ class FolioConfigBackupTest {
             detailSwipeTabsEnabled = false,
             showFastRepost = true,
             galleryImageQuality = ImageViewQuality.ORIGINAL,
+            saveOriginalImageByDefault = false,
+            videoQualityPreference = VideoQualityPreference.STANDARD,
+            defaultCommentSort = CommentSortPreference.TIME,
+            showAuthorBadgeInComments = false,
+            openLinksInExternalBrowser = true,
+            showStatusDividers = false,
+            hideHotTab = true,
+            hapticsEnabled = false,
+            homeSwipeMode = HomeSwipeMode.TOP_BAR,
+            doubleTapTopBarRefresh = false,
+            autoRefreshOnLaunch = false,
+            autoRefreshOnGroupSwitch = false,
+            refreshKeepPosition = true,
+            longPressLikeEnabled = true,
+            unreadBadgeStyle = UnreadBadgeStyle.NUMBER_AND_DOT,
+            unreadBadgeCategories = setOf(UnreadBadgeCategory.COMMENT.key, UnreadBadgeCategory.DM.key),
             defaultPublishTail = "Sent from Folio",
             unreadPollingEnabled = false,
             unreadPollingIntervalMinutes = 60,
@@ -49,6 +65,7 @@ class FolioConfigBackupTest {
             browserTextZoom = 115,
             statusFontSizeSp = 19,
             mineMenuItems = customMine,
+            cacheSizeLimit = CacheSizeLimit.MB_500,
         )
         val rules = listOf(
             BlacklistRuleEntity(
@@ -86,10 +103,28 @@ class FolioConfigBackupTest {
         assertEquals(19, decrypted.preferences.statusFontSizeSp)
         assertEquals(false, decrypted.preferences.showHotSearchInSearch)
         assertEquals("Sent from Folio", decrypted.preferences.defaultPublishTail)
+        assertEquals(ImageViewQuality.ORIGINAL.name, decrypted.preferences.galleryImageQuality)
+        assertEquals(false, decrypted.preferences.saveOriginalImageByDefault)
+        assertEquals(VideoQualityPreference.STANDARD.name, decrypted.preferences.videoQualityPreference)
+        assertEquals(CommentSortPreference.TIME.name, decrypted.preferences.defaultCommentSort)
+        assertEquals(false, decrypted.preferences.showAuthorBadgeInComments)
+        assertEquals(true, decrypted.preferences.openLinksInExternalBrowser)
+        assertEquals(false, decrypted.preferences.showStatusDividers)
+        assertEquals(true, decrypted.preferences.hideHotTab)
+        assertEquals(false, decrypted.preferences.hapticsEnabled)
+        assertEquals(HomeSwipeMode.TOP_BAR.name, decrypted.preferences.homeSwipeMode)
+        assertEquals(false, decrypted.preferences.doubleTapTopBarRefresh)
+        assertEquals(false, decrypted.preferences.autoRefreshOnLaunch)
+        assertEquals(false, decrypted.preferences.autoRefreshOnGroupSwitch)
+        assertEquals(true, decrypted.preferences.refreshKeepPosition)
+        assertEquals(true, decrypted.preferences.longPressLikeEnabled)
+        assertEquals(UnreadBadgeStyle.NUMBER_AND_DOT.name, decrypted.preferences.unreadBadgeStyle)
+        assertEquals(setOf("comment", "dm"), decrypted.preferences.unreadBadgeCategories)
         assertEquals(2, decrypted.blacklistRules.size)
         assertEquals("某营销号", decrypted.blacklistRules[1].label)
         assertEquals("history", decrypted.preferences.mineMenuItems.first().id)
         assertEquals(false, decrypted.preferences.mineMenuItems.first().enabled)
+        assertEquals(CacheSizeLimit.MB_500.name, decrypted.preferences.cacheSizeLimit)
     }
 
     @Test(expected = BackupDecryptionException::class)
@@ -178,5 +213,50 @@ class FolioConfigBackupTest {
         val decrypted = FolioConfigBackup.decryptBackup(json.encodeToString(legacyEnvelope), "legacy-pass-2026")
         assertEquals("来自 SNext", decrypted.preferences.defaultPublishTail)
         assertEquals("0.6.2-M5", decrypted.appVersionName)
+    }
+
+    @Test
+    fun qualityAndVideoPreferencesResolveByWifiState() {
+        assertEquals(2, ImageViewQuality.AUTO.resolveTier(isOnWifi = true))
+        assertEquals(0, ImageViewQuality.AUTO.resolveTier(isOnWifi = false))
+        assertEquals(0, ImageViewQuality.STANDARD.resolveTier(isOnWifi = true))
+        assertEquals(1, ImageViewQuality.HIGH.resolveTier(isOnWifi = false))
+        assertEquals(2, ImageViewQuality.ORIGINAL.resolveTier(isOnWifi = false))
+
+        assertEquals(true, VideoQualityPreference.AUTO.preferHighQuality(isOnWifi = true))
+        assertEquals(false, VideoQualityPreference.AUTO.preferHighQuality(isOnWifi = false))
+        assertEquals(true, VideoQualityPreference.HIGH.preferHighQuality(isOnWifi = false))
+        assertEquals(false, VideoQualityPreference.STANDARD.preferHighQuality(isOnWifi = true))
+
+        assertEquals(UnreadBadgeStyle.DOT_ONLY, FolioUserPreferences().unreadBadgeStyle)
+        assertEquals(ImageViewQuality.AUTO, FolioUserPreferences().galleryImageQuality)
+        assertEquals(true, FolioUserPreferences().saveOriginalImageByDefault)
+    }
+
+    @Test
+    fun legacyBackupJsonMissingNewFieldsDeserializesWithDefaults() {
+        val rawPayload = """
+            {
+              "schemaVersion": 1,
+              "exportedAtEpochMs": 1765000000000,
+              "appVersionName": "0.7.1",
+              "preferences": {
+                "themeMode": "DARK",
+                "galleryImageQuality": "HIGH"
+              },
+              "blacklistRules": []
+            }
+        """.trimIndent()
+        val decoded = Json { ignoreUnknownKeys = true }.decodeFromString<FolioBackupPayload>(rawPayload)
+        assertEquals("DARK", decoded.preferences.themeMode)
+        assertEquals("HIGH", decoded.preferences.galleryImageQuality)
+        assertEquals(true, decoded.preferences.saveOriginalImageByDefault)
+        assertEquals(true, decoded.preferences.showAuthorBadgeInComments)
+        assertEquals(true, decoded.preferences.showStatusDividers)
+        assertEquals(true, decoded.preferences.hapticsEnabled)
+        assertEquals(UnreadBadgeStyle.DOT_ONLY.name, decoded.preferences.unreadBadgeStyle)
+        assertEquals(HomeSwipeMode.BOTTOM_BAR.name, decoded.preferences.homeSwipeMode)
+        assertEquals(UnreadBadgeCategory.defaultKeys(), decoded.preferences.unreadBadgeCategories)
+        assertEquals(CacheSizeLimit.MB_250.name, decoded.preferences.cacheSizeLimit)
     }
 }

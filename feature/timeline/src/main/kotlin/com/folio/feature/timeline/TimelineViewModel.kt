@@ -8,6 +8,7 @@ import com.folio.core.database.BlacklistDao
 import com.folio.core.database.BlacklistFilterEngine
 import com.folio.core.database.BlacklistRuleEntity
 import com.folio.core.database.BlacklistRuleType
+import com.folio.core.database.CommentSortPreference
 import com.folio.core.database.DraftDao
 import com.folio.core.database.DrawerItemConfig
 import com.folio.core.database.FabMode
@@ -19,6 +20,7 @@ import com.folio.core.database.StatusHistoryEntity
 import com.folio.core.database.ThemeMode
 import com.folio.core.database.UserHistoryDao
 import com.folio.core.database.UserHistoryEntity
+import com.folio.core.network.CommentSortMode
 import com.folio.core.network.DirectMessageConversation
 import com.folio.core.network.HotSearchItem
 import com.folio.core.network.MessageCategory
@@ -29,6 +31,7 @@ import com.folio.core.network.TimelineGroup
 import com.folio.core.network.TimelineGroupType
 import com.folio.core.network.UnreadCountSummary
 import com.folio.core.network.WeiboArticleDetail
+import com.folio.core.network.WeiboComment
 import com.folio.core.network.WeiboErrorCategory
 import com.folio.core.network.WeiboMediaItem
 import com.folio.core.network.WeiboMediaType
@@ -69,6 +72,7 @@ enum class HomeTab(val index: Int, val label: String) {
 sealed class TimelineUiEffect {
     data class ScrollToTop(val tabIndex: Int, val animate: Boolean) : TimelineUiEffect()
     data class RestoreScroll(val tabIndex: Int, val index: Int, val offset: Int) : TimelineUiEffect()
+    data class PreserveScrollAfterPrepend(val tabIndex: Int, val prependedCount: Int) : TimelineUiEffect()
     data class ShowMessage(val text: String) : TimelineUiEffect()
     data class CopyText(val text: String) : TimelineUiEffect()
     data object MoveTaskToBack : TimelineUiEffect()
@@ -102,6 +106,8 @@ data class HomeUiState(
     val blacklistRules: List<BlacklistRuleEntity> = emptyList(),
     val draftCount: Int = 0,
     val isOnline: Boolean = true,
+    val isOnWifi: Boolean = true,
+    val pendingNewWeiboCount: Int = 0,
     val webLoginMode: WebLoginMode? = null,
     val webLoginMessage: String? = null,
     val isVerifyingLogin: Boolean = false,
@@ -263,6 +269,11 @@ class TimelineViewModel(
             }
         }
         viewModelScope.launch {
+            connectivityMonitor.isOnWifi.collect { onWifi ->
+                _uiState.update { it.copy(isOnWifi = onWifi) }
+            }
+        }
+        viewModelScope.launch {
             accountRepository.accounts.collect { list ->
                 _uiState.update { it.copy(accounts = list) }
             }
@@ -387,7 +398,9 @@ class TimelineViewModel(
         }
 
         if (allowNetwork) {
-            refreshWeiboTab(showRefreshSpinner = cachedStatuses.isNotEmpty())
+            if (prefs.autoRefreshOnLaunch || cachedStatuses.isEmpty()) {
+                refreshWeiboTab(showRefreshSpinner = cachedStatuses.isNotEmpty())
+            }
             refreshUnreadCounts()
             val groupRes = timelineRepository.refreshGroups(uid)
             if (groupRes is NetworkResult.Success && groupRes.data.isNotEmpty()) {
@@ -398,7 +411,9 @@ class TimelineViewModel(
                 }
                 if (nextGroup.gid != previousGid) {
                     preferencesRepository.setSelectedGroupId(nextGroup.gid, uid)
-                    refreshWeiboTab(showRefreshSpinner = false)
+                    if (prefs.autoRefreshOnGroupSwitch || cachedStatuses.isEmpty()) {
+                        refreshWeiboTab(showRefreshSpinner = false)
+                    }
                 }
             }
         }
@@ -486,7 +501,15 @@ class TimelineViewModel(
         viewModelScope.launch {
             _effects.emit(TimelineUiEffect.ScrollToTop(tab.index, animate = true))
         }
-        refreshTab(tab)
+        if (_uiState.value.preferences.doubleTapTopBarRefresh) {
+            refreshTab(tab)
+        }
+    }
+
+    fun clearPendingNewWeiboCount() {
+        if (_uiState.value.pendingNewWeiboCount > 0) {
+            _uiState.update { it.copy(pendingNewWeiboCount = 0) }
+        }
     }
 
     fun onTopBarTitleTap() {
@@ -514,18 +537,23 @@ class TimelineViewModel(
                 currentGroup = group,
                 showGroupPicker = false,
                 showUnreadGroupDialog = showUnreadHint,
+                pendingNewWeiboCount = 0,
             )
         }
         viewModelScope.launch {
             val uid = _uiState.value.activeAccount?.uid
             preferencesRepository.setSelectedGroupId(group.gid, uid)
+            var loadedCached = false
             if (uid != null) {
                 val cached = timelineRepository.loadCachedStatuses(uid, group.gid)
                 if (cached.isNotEmpty()) {
                     rawWeiboStatuses.value = cached
+                    loadedCached = true
                 }
             }
-            refreshWeiboTab(showRefreshSpinner = rawWeiboStatuses.value.isNotEmpty())
+            if (prefs.autoRefreshOnGroupSwitch || !loadedCached) {
+                refreshWeiboTab(showRefreshSpinner = rawWeiboStatuses.value.isNotEmpty())
+            }
         }
     }
 
@@ -594,22 +622,60 @@ class TimelineViewModel(
             }
 
             val group = _uiState.value.currentGroup
+            val previousFiltered = _uiState.value.weiboFeed.statuses
+            val previousRaw = rawWeiboStatuses.value
+            val keepPosition = _uiState.value.preferences.refreshKeepPosition && previousFiltered.isNotEmpty()
             when (val res = timelineRepository.fetchTimelinePage(account?.uid, group, maxId = null)) {
                 is NetworkResult.Success -> {
-                    rawWeiboStatuses.value = res.data.statuses
-                    val filtered = BlacklistFilterEngine.filter(res.data.statuses, _uiState.value.blacklistRules)
-                    _uiState.update { state ->
-                        state.copy(
-                            weiboFeed = state.weiboFeed.copy(
-                                loadState = if (filtered.isEmpty()) PageLoadState.EMPTY else PageLoadState.CONTENT,
-                                statuses = filtered,
-                                isRefreshing = false,
-                                hasMore = res.data.hasMore,
-                                nextMaxId = res.data.nextMaxId,
-                                errorMessage = null,
-                                requiresLogin = false,
-                            ),
-                        )
+                    val rules = _uiState.value.blacklistRules
+                    if (keepPosition) {
+                        val existingFilteredMids = previousFiltered.map { it.mid }.toSet()
+                        val existingRawMids = previousRaw.map { it.mid }.toSet()
+                        val incomingRawNew = res.data.statuses.filterNot { it.mid in existingRawMids }
+                        val mergedRaw = (incomingRawNew + previousRaw).distinctBy { it.mid }
+                        val incomingFilteredNew = BlacklistFilterEngine.filter(res.data.statuses, rules)
+                            .filterNot { it.mid in existingFilteredMids }
+                        val mergedFiltered = (incomingFilteredNew + previousFiltered).distinctBy { it.mid }
+                        rawWeiboStatuses.value = mergedRaw
+                        _uiState.update { state ->
+                            state.copy(
+                                pendingNewWeiboCount = incomingFilteredNew.size,
+                                weiboFeed = state.weiboFeed.copy(
+                                    loadState = if (mergedFiltered.isEmpty()) PageLoadState.EMPTY else PageLoadState.CONTENT,
+                                    statuses = mergedFiltered,
+                                    isRefreshing = false,
+                                    hasMore = state.weiboFeed.hasMore || res.data.hasMore,
+                                    nextMaxId = state.weiboFeed.nextMaxId ?: res.data.nextMaxId,
+                                    errorMessage = null,
+                                    requiresLogin = false,
+                                ),
+                            )
+                        }
+                        if (incomingFilteredNew.isNotEmpty()) {
+                            _effects.emit(
+                                TimelineUiEffect.PreserveScrollAfterPrepend(
+                                    tabIndex = HomeTab.WEIBO.index,
+                                    prependedCount = incomingFilteredNew.size,
+                                ),
+                            )
+                        }
+                    } else {
+                        rawWeiboStatuses.value = res.data.statuses
+                        val filtered = BlacklistFilterEngine.filter(res.data.statuses, rules)
+                        _uiState.update { state ->
+                            state.copy(
+                                pendingNewWeiboCount = 0,
+                                weiboFeed = state.weiboFeed.copy(
+                                    loadState = if (filtered.isEmpty()) PageLoadState.EMPTY else PageLoadState.CONTENT,
+                                    statuses = filtered,
+                                    isRefreshing = false,
+                                    hasMore = res.data.hasMore,
+                                    nextMaxId = res.data.nextMaxId,
+                                    errorMessage = null,
+                                    requiresLogin = false,
+                                ),
+                            )
+                        }
                     }
                 }
                 is NetworkResult.Failure -> {
@@ -665,6 +731,7 @@ class TimelineViewModel(
                                 isRefreshing = false,
                                 hasMore = res.data.hasMore,
                                 nextPage = res.data.nextPage,
+                                nextMaxId = res.data.nextMaxId,
                                 errorMessage = null,
                                 requiresLogin = false,
                             ),
@@ -702,7 +769,13 @@ class TimelineViewModel(
         if (feed.isLoadingMore || feed.isRefreshing || !feed.hasMore) return
         viewModelScope.launch {
             _uiState.update { it.copy(messageNoticeFeed = it.messageNoticeFeed.copy(isLoadingMore = true)) }
-            when (val res = timelineRepository.fetchMessageNotices(_uiState.value.messageCategory, page = feed.nextPage)) {
+            when (
+                val res = timelineRepository.fetchMessageNotices(
+                    category = _uiState.value.messageCategory,
+                    page = feed.nextPage,
+                    maxId = feed.nextMaxId,
+                )
+            ) {
                 is NetworkResult.Success -> {
                     val merged = (rawMessageNotices.value + res.data.items).distinctBy { it.id }
                     rawMessageNotices.value = merged
@@ -713,6 +786,7 @@ class TimelineViewModel(
                                 isLoadingMore = false,
                                 hasMore = res.data.hasMore && res.data.items.isNotEmpty(),
                                 nextPage = res.data.nextPage,
+                                nextMaxId = res.data.nextMaxId,
                             ),
                         )
                     }
@@ -1229,13 +1303,20 @@ class TimelineViewModel(
         }
     }
 
-    fun openStatusByMid(mid: String, anchorCommentId: String? = null) {
+    fun openStatusByMid(
+        mid: String,
+        anchorCommentId: String? = null,
+        anchorRootCommentId: String? = null,
+        anchorRootComment: WeiboComment? = null,
+    ) {
         if (mid.isBlank()) return
         viewModelScope.launch {
             when (val res = networkClient.fetchStatusDetail(mid)) {
                 is NetworkResult.Success -> openStatusDetail(
                     status = res.data,
                     anchorCommentId = anchorCommentId,
+                    anchorRootCommentId = anchorRootCommentId,
+                    anchorRootComment = anchorRootComment,
                     replaceRoot = true,
                 )
                 is NetworkResult.Failure -> _effects.emit(TimelineUiEffect.ShowMessage(res.error.message))
@@ -1316,11 +1397,19 @@ class TimelineViewModel(
         status: WeiboStatus,
         openEditHistory: Boolean = false,
         anchorCommentId: String? = null,
+        anchorRootCommentId: String? = null,
+        anchorRootComment: WeiboComment? = null,
     ): StatusDetailController {
         val existing = detailControllers[status.mid]
         if (existing != null) {
             if (openEditHistory) existing.openEditHistory()
-            if (!anchorCommentId.isNullOrBlank()) existing.setAnchorCommentId(anchorCommentId)
+            if (!anchorCommentId.isNullOrBlank() || !anchorRootCommentId.isNullOrBlank()) {
+                existing.setAnchorTarget(
+                    commentId = anchorCommentId,
+                    rootCommentId = anchorRootCommentId,
+                    rootCommentSeed = anchorRootComment,
+                )
+            }
             return existing
         }
         val controller = StatusDetailController(
@@ -1344,6 +1433,13 @@ class TimelineViewModel(
             onToast = ::notifyMessage,
             openEditHistoryImmediately = openEditHistory,
             initialAnchorCommentId = anchorCommentId,
+            initialAnchorRootCommentId = anchorRootCommentId,
+            initialAnchorRootComment = anchorRootComment,
+            initialCommentSortMode = if (_uiState.value.preferences.defaultCommentSort == CommentSortPreference.TIME) {
+                CommentSortMode.TIME_DESC
+            } else {
+                CommentSortMode.HOT
+            },
         )
         detailControllers[status.mid] = controller
         if (detailControllers.size > 16) {
@@ -1359,12 +1455,16 @@ class TimelineViewModel(
         status: WeiboStatus,
         openEditHistory: Boolean = false,
         anchorCommentId: String? = null,
+        anchorRootCommentId: String? = null,
+        anchorRootComment: WeiboComment? = null,
         replaceRoot: Boolean = false,
     ) {
         getOrCreateDetailController(
             status = status,
             openEditHistory = openEditHistory,
             anchorCommentId = anchorCommentId,
+            anchorRootCommentId = anchorRootCommentId,
+            anchorRootComment = anchorRootComment,
         )
         _uiState.update { cur ->
             val nextStack = if (replaceRoot || cur.detailStack.isEmpty()) {
@@ -1447,7 +1547,14 @@ class TimelineViewModel(
                                 .distinctBy { it.label }
                                 .distinctBy { it.url }
                             val mergedSubtitles = (bundle.subtitles + active.videoSubtitles)
-                                .distinctBy { it.url }
+                                .distinctBy { it.url.substringBefore('?').lowercase() }
+                                .sortedBy {
+                                    when {
+                                        it.language == "zh" -> 0
+                                        it.language.startsWith("zh-") || it.language == "bilingual" -> 1
+                                        else -> 2
+                                    }
+                                }
                             cur.copy(
                                 activeVideoItem = active.copy(
                                     videoQualities = mergedQualities.ifEmpty { active.videoQualities },

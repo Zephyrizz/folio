@@ -22,6 +22,8 @@ object ExternalSubtitleLoader {
     private val assOverrideRegex = Regex("""\{[^}]*\}""")
     private val htmlTagRegex = Regex("""<[^>]+>""")
     private val cueTimeLineRegex = Regex("""^\s*(?:\d+:)?\d{1,2}:\d{2}(?:[.,]\d{1,3})?\s*-->\s*(?:\d+:)?\d{1,2}:\d{2}(?:[.,]\d{1,3})?""")
+    private val latinWordRegex = Regex("""[A-Za-z]{2,}""")
+    private val preservedLatinLanguages = setOf("fr", "de", "es", "pt", "vi", "it")
 
     suspend fun loadFromUrl(okHttpClient: OkHttpClient, url: String): List<SubtitleCue> = withContext(Dispatchers.IO) {
         if (!url.startsWith("https://")) return@withContext emptyList()
@@ -57,6 +59,132 @@ object ExternalSubtitleLoader {
         val matched = cues.filter { positionMs in it.startMs..it.endMs }
         if (matched.isEmpty()) return null
         return matched.joinToString("\n") { it.text }.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Infers the actual subtitle language from parsed cue text, correcting cases where
+     * upstream metadata mislabels English ASR tracks as Chinese or Chinese translations as bilingual.
+     */
+    fun detectSubtitleLanguage(
+        cues: List<SubtitleCue>,
+        fallbackLanguage: String = "",
+        fallbackLabel: String = "外挂字幕",
+    ): Pair<String, String> {
+        if (cues.isEmpty()) return fallbackLanguage to fallbackLabel
+
+        var totalHan = 0
+        var totalKana = 0
+        var totalHangul = 0
+        var totalCyrillic = 0
+        var totalArabic = 0
+        var totalThai = 0
+        var totalLatinWords = 0
+
+        var bilingualEnCues = 0
+        var bilingualJaCues = 0
+        var bilingualKoCues = 0
+        var hanOnlyCues = 0
+        var latinOnlyCues = 0
+
+        for (cue in cues) {
+            var hasKanaLine = false
+            var hasHangulLine = false
+            var hasHanOnlyLine = false
+            var hasLatinDominantLine = false
+
+            for (rawLine in cue.text.lines()) {
+                val line = rawLine.trim()
+                if (line.isEmpty()) continue
+
+                var han = 0
+                var kana = 0
+                var hangul = 0
+                var cyrillic = 0
+                var arabic = 0
+                var thai = 0
+
+                for (ch in line) {
+                    val code = ch.code
+                    when {
+                        code in 0x4E00..0x9FFF || code in 0x3400..0x4DBF -> han++
+                        code in 0x3040..0x309F || code in 0x30A0..0x30FF -> kana++
+                        code in 0xAC00..0xD7AF || code in 0x1100..0x11FF -> hangul++
+                        code in 0x0400..0x04FF -> cyrillic++
+                        code in 0x0600..0x06FF -> arabic++
+                        code in 0x0E00..0x0E7F -> thai++
+                    }
+                }
+                val latinWords = latinWordRegex.findAll(line).count()
+
+                totalHan += han
+                totalKana += kana
+                totalHangul += hangul
+                totalCyrillic += cyrillic
+                totalArabic += arabic
+                totalThai += thai
+                totalLatinWords += latinWords
+
+                if (kana >= 1) hasKanaLine = true
+                if (hangul >= 2) hasHangulLine = true
+                if (han >= 2 && kana == 0 && hangul == 0 && latinWords <= han) {
+                    hasHanOnlyLine = true
+                }
+                if (kana == 0 && hangul == 0 &&
+                    ((han == 0 && latinWords >= 2) || (latinWords >= 4 && latinWords > han))
+                ) {
+                    hasLatinDominantLine = true
+                }
+            }
+
+            if (hasHanOnlyLine && hasLatinDominantLine) bilingualEnCues++
+            if (hasHanOnlyLine && hasKanaLine) bilingualJaCues++
+            if (hasHanOnlyLine && hasHangulLine) bilingualKoCues++
+            if (hasHanOnlyLine && !hasLatinDominantLine && !hasKanaLine && !hasHangulLine) hanOnlyCues++
+            if (hasLatinDominantLine && !hasHanOnlyLine && !hasKanaLine && !hasHangulLine) latinOnlyCues++
+        }
+
+        val totalCues = cues.size
+        val minBilingualCues = if (totalCues <= 2) 1 else 2
+
+        return when {
+            totalKana >= 3 && (totalKana * 10 >= (totalHan + totalKana) || totalKana >= 8) -> {
+                if (bilingualJaCues >= minBilingualCues && bilingualJaCues * 5 >= totalCues) {
+                    "zh-ja" to "中日双语"
+                } else {
+                    "ja" to "日文字幕"
+                }
+            }
+            totalHangul >= 4 -> {
+                if (bilingualKoCues >= minBilingualCues && bilingualKoCues * 5 >= totalCues) {
+                    "zh-ko" to "中韩双语"
+                } else {
+                    "ko" to "韩文字幕"
+                }
+            }
+            totalCyrillic >= 6 && totalHan == 0 -> "ru" to "俄文字幕"
+            totalArabic >= 6 && totalHan == 0 -> "ar" to "阿文字幕"
+            totalThai >= 6 && totalHan == 0 -> "th" to "泰文字幕"
+            totalHan >= 4 && totalLatinWords >= 4 &&
+                ((bilingualEnCues >= minBilingualCues && bilingualEnCues * 5 >= totalCues) ||
+                    (hanOnlyCues >= 2 && latinOnlyCues >= 2 && minOf(hanOnlyCues, latinOnlyCues) * 6 >= totalCues)) -> {
+                "zh-en" to "中英双语"
+            }
+            totalHan >= 2 && (totalHan >= totalLatinWords || hanOnlyCues >= latinOnlyCues) -> {
+                if (fallbackLanguage == "zh-hant") {
+                    "zh-hant" to "繁体中文"
+                } else {
+                    "zh" to "中文字幕"
+                }
+            }
+            totalLatinWords >= 2 && totalHan == 0 -> {
+                if (fallbackLanguage in preservedLatinLanguages) {
+                    fallbackLanguage to fallbackLabel
+                } else {
+                    "en" to "英文字幕"
+                }
+            }
+            else -> fallbackLanguage to fallbackLabel
+        }
     }
 
     private fun parseJsonSubtitles(raw: String): List<SubtitleCue> {

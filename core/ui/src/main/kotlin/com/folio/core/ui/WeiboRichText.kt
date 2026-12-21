@@ -2,10 +2,14 @@ package com.folio.core.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
@@ -15,13 +19,17 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -30,17 +38,21 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.folio.core.network.WeiboEmojiCacheManager
 import com.folio.core.network.WeiboEmojiRegistry
 import com.folio.core.network.WeiboLinkItem
 import com.folio.core.network.WeiboMediaItem
 import com.folio.core.network.WeiboMediaType
 
 private val richTokenRegex = Regex(
-    """https?://\S+|\[[^\[\]\s]{1,12}\]|@[A-Za-z0-9_\-\u4E00-\u9FA5]+|#[^#\n]+#""",
+    """https?://\S+|\[[^\[\]\s]{1,20}\]|@[A-Za-z0-9_\-\u4E00-\u9FA5]+|#[^#\n]+#""",
 )
 private val directImageExtRegex = Regex("""\.(?:jpg|jpeg|png|webp|gif)(?:\?.*)?$""", RegexOption.IGNORE_CASE)
 
@@ -67,6 +79,36 @@ fun isDirectImageUrl(url: String): Boolean {
  * horizontal bounds `[getLineLeft(line), getLineRight(line)]`) so wrapped links never produce
  * oversized rectangles covering ordinary text or trailing whitespace on a line.
  */
+/**
+ * Compact solid accent capsule pill marking the post author ("博主") in comment rows
+ * and sub-comment threads (Style A: full capsule, accent background, auto-contrast label).
+ */
+@Composable
+fun FolioAuthorBadgePill(modifier: Modifier = Modifier) {
+    val tokens = FolioDesign.tokens
+    val textColor = if (tokens.accent.luminance() > 0.52f) Color(0xFF08080A) else Color.White
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(tokens.accent)
+            .padding(horizontal = 6.dp, vertical = 1.5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "博主",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.2.sp,
+            ),
+            color = textColor,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
 @Composable
 fun WeiboRichText(
     text: String,
@@ -75,6 +117,9 @@ fun WeiboRichText(
     style: TextStyle = LocalTextStyle.current,
     color: Color = MaterialTheme.colorScheme.onSurface,
     linkColor: Color = FolioDesign.tokens.searchBlue,
+    leadingAuthorName: String? = null,
+    leadingAuthorNameColor: Color = linkColor,
+    showLeadingAuthorBadge: Boolean = false,
     trailingSuffix: String? = null,
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
@@ -87,12 +132,19 @@ fun WeiboRichText(
 ) {
     val context = LocalContext.current
     val highlightColor = linkColor
+    val accentColor = FolioDesign.tokens.accent
+    val emojiRevision by WeiboEmojiRegistry.revision.collectAsState()
 
     val parsed = remember(
         text,
         links,
         highlightColor,
+        accentColor,
+        leadingAuthorName,
+        leadingAuthorNameColor,
+        showLeadingAuthorBadge,
         trailingSuffix,
+        emojiRevision,
         onLinkClick,
         onImageLinkClick,
         onImageLinksClick,
@@ -103,6 +155,32 @@ fun WeiboRichText(
         val imageTargets = linkedMapOf<String, List<WeiboMediaItem>>()
         var hasInteractive = false
         val built = buildAnnotatedString {
+            if (!leadingAuthorName.isNullOrBlank()) {
+                withStyle(
+                    SpanStyle(
+                        color = leadingAuthorNameColor,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                ) {
+                    append(leadingAuthorName)
+                }
+                if (showLeadingAuthorBadge) {
+                    append(" ")
+                    val badgeKey = "author_badge"
+                    appendInlineContent(badgeKey, "[博主]")
+                    inlineMap[badgeKey] = InlineTextContent(
+                        placeholder = PlaceholderCompat.authorBadge(),
+                    ) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            FolioAuthorBadgePill()
+                        }
+                    }
+                }
+                append("：")
+            }
             var lastIdx = 0
             richTokenRegex.findAll(text).forEach { match ->
                 if (match.range.first > lastIdx) {
@@ -184,7 +262,7 @@ fun WeiboRichText(
                                     PlaceholderCompat.emoji(),
                                 ) {
                                     AsyncImage(
-                                        model = emojiUrl,
+                                        model = WeiboEmojiCacheManager.localIconFile(context, emojiUrl) ?: emojiUrl,
                                         contentDescription = token,
                                         contentScale = ContentScale.Fit,
                                         modifier = Modifier.fillMaxSize(),
@@ -345,6 +423,13 @@ private object PlaceholderCompat {
         androidx.compose.ui.text.Placeholder(
             width = 1.25.em,
             height = 1.25.em,
+            placeholderVerticalAlign = androidx.compose.ui.text.PlaceholderVerticalAlign.TextCenter,
+        )
+
+    fun authorBadge() =
+        androidx.compose.ui.text.Placeholder(
+            width = 2.95.em,
+            height = 1.32.em,
             placeholderVerticalAlign = androidx.compose.ui.text.PlaceholderVerticalAlign.TextCenter,
         )
 }

@@ -5,6 +5,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -21,8 +25,12 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object WeiboEmojiRegistry {
     private val imgTagRegex = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
-    private val altRegex = Regex("""\balt\s*=\s*["'](\[[^"']+\])["']""", RegexOption.IGNORE_CASE)
-    private val srcRegex = Regex("""\bsrc\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val altRegex = Regex("""\balt\s*=\s*(?:["'](\[[^"']+\])["']|(\[[^\s"'<>]+\]))""", RegexOption.IGNORE_CASE)
+    private val titleRegex = Regex("""\btitle\s*=\s*(?:["'](\[[^"']+\])["']|(\[[^\s"'<>]+\]))""", RegexOption.IGNORE_CASE)
+    private val srcRegex = Regex("""\b(?:data-src|src)\s*=\s*(?:["']([^"']+)["']|([^\s"'<>]+))""", RegexOption.IGNORE_CASE)
+
+    private val _revision = MutableStateFlow(0)
+    val revision: StateFlow<Int> = _revision.asStateFlow()
 
     private const val BASE = "https://face.t.sinajs.cn/t4/appstyle/expression/ext/normal"
 
@@ -156,17 +164,28 @@ object WeiboEmojiRegistry {
 
     fun registerEmoji(phrase: String, url: String) {
         if (phrase.isNotBlank() && url.startsWith("https://")) {
-            map[phrase] = url
+            val prev = map.put(phrase, url)
+            if (prev != url) {
+                _revision.update { it + 1 }
+            }
         }
     }
 
     fun registerCategoryEntries(categories: List<WeiboEmojiCategory>) {
         if (categories.isEmpty()) return
         syncedCategories = categories
+        var changed = false
         categories.forEach { cat ->
             cat.items.forEach { entry ->
-                registerEmoji(entry.phrase, entry.url)
+                if (entry.phrase.isNotBlank() && entry.url.startsWith("https://")) {
+                    if (map.put(entry.phrase, entry.url) != entry.url) {
+                        changed = true
+                    }
+                }
             }
+        }
+        if (changed) {
+            _revision.update { it + 1 }
         }
     }
 
@@ -226,18 +245,25 @@ object WeiboEmojiRegistry {
 
     fun registerFromHtml(html: String) {
         if (!html.contains("<img", ignoreCase = true)) return
+        var changed = false
         imgTagRegex.findAll(html).forEach { tagMatch ->
             val tag = tagMatch.value
-            val alt = altRegex.find(tag)?.groupValues?.getOrNull(1) ?: return@forEach
-            val rawSrc = srcRegex.find(tag)?.groupValues?.getOrNull(1) ?: return@forEach
+            val altMatch = altRegex.find(tag) ?: titleRegex.find(tag) ?: return@forEach
+            val alt = altMatch.groupValues[1].ifEmpty { altMatch.groupValues[2] }
+            if (alt.isBlank()) return@forEach
+            val srcMatch = srcRegex.find(tag) ?: return@forEach
+            val rawSrc = srcMatch.groupValues[1].ifEmpty { srcMatch.groupValues[2] }
             val safeSrc = when {
                 rawSrc.startsWith("//") -> "https:$rawSrc"
                 rawSrc.startsWith("http://") -> "https://${rawSrc.removePrefix("http://")}"
                 else -> rawSrc
             }
-            if (safeSrc.startsWith("https://")) {
-                map[alt] = safeSrc
+            if (safeSrc.startsWith("https://") && map.put(alt, safeSrc) != safeSrc) {
+                changed = true
             }
+        }
+        if (changed) {
+            _revision.update { it + 1 }
         }
     }
 }
@@ -292,6 +318,32 @@ object WeiboEmojiCacheManager {
 
     fun countCachedIcons(context: Context, entries: List<WeiboEmojiEntry>): Int {
         return entries.count { localIconFile(context, it.url) != null }
+    }
+
+    private const val CATALOG_MAX_AGE_MS = 24L * 60L * 60L * 1000L
+
+    suspend fun syncCatalogOnly(
+        context: Context,
+        networkClient: WeiboNetworkClient,
+        forceRefresh: Boolean = false,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val file = File(rootDir(context), CATALOG_FILE)
+        val isFresh = file.exists() &&
+            file.length() > 0L &&
+            (System.currentTimeMillis() - file.lastModified()) < CATALOG_MAX_AGE_MS
+        if (!forceRefresh && isFresh && WeiboEmojiRegistry.hasSyncedCatalog()) {
+            return@withContext true
+        }
+        val remote = networkClient.fetchEmojiCatalog()
+        if (remote is NetworkResult.Success && remote.data.isNotEmpty()) {
+            WeiboEmojiRegistry.registerCategoryEntries(remote.data)
+            runCatching {
+                file.writeText(json.encodeToString(remote.data))
+            }
+            true
+        } else {
+            false
+        }
     }
 
     suspend fun syncAndDownloadAll(

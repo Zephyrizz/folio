@@ -247,8 +247,12 @@ class TimelineRepository(
     suspend fun fetchMessages(category: MessageCategory, page: Int = 1): NetworkResult<TimelinePageResult> =
         networkClient.fetchMessageStatuses(category = category, page = page)
 
-    suspend fun fetchMessageNotices(category: MessageCategory, page: Int = 1): NetworkResult<MessageNoticePage> =
-        networkClient.fetchMessageNotices(category = category, page = page)
+    suspend fun fetchMessageNotices(
+        category: MessageCategory,
+        page: Int = 1,
+        maxId: String? = null,
+    ): NetworkResult<MessageNoticePage> =
+        networkClient.fetchMessageNotices(category = category, page = page, maxId = maxId)
 
     suspend fun fetchUnreadCounts(): NetworkResult<UnreadCountSummary> =
         networkClient.fetchUnreadCounts()

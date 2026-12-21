@@ -101,6 +101,7 @@ fun WeiboStatusCard(
     val tokens = FolioDesign.tokens
     val haptics = rememberFolioHaptics()
     val reading = FolioDesign.readingStyle
+    val onShowHint = LocalOnShowToast.current
     val bodyTextStyle = MaterialTheme.typography.bodyLarge.copy(
         fontSize = reading.statusFontSizeSp.sp,
         lineHeight = (reading.statusFontSizeSp * reading.lineHeightMultiplier).sp,
@@ -388,15 +389,29 @@ fun WeiboStatusCard(
                         fallbackLabel = "赞",
                         highlighted = status.liked,
                         onClick = {
-                            haptics.like()
-                            onLikeClick(status)
+                            if (reading.longPressLikeEnabled) {
+                                onShowHint("已开启防误触，请长按点赞")
+                            } else {
+                                haptics.like()
+                                onLikeClick(status)
+                            }
+                        },
+                        onLongClick = if (reading.longPressLikeEnabled) {
+                            {
+                                haptics.like()
+                                onLikeClick(status)
+                            }
+                        } else {
+                            null
                         },
                     )
                 }
             }
         }
 
-        FolioHairlineDivider(modifier = Modifier.padding(horizontal = tokens.gutter))
+        if (reading.showStatusDividers) {
+            FolioHairlineDivider(modifier = Modifier.padding(horizontal = tokens.gutter))
+        }
     }
 
     // iOS-style grouped Action Sheet (`UI_DESIGN_SYSTEM.md` §4.2)
@@ -635,7 +650,8 @@ fun StatusMediaSection(
         } else {
             val columns = if (visibleItems.size == 2 || visibleItems.size == 4) 2 else 3
             val rows = visibleItems.chunked(columns)
-            val gridCorner = FolioDesign.readingStyle.gridImageCornerDp
+            val reading = FolioDesign.readingStyle
+            val gridCorner = reading.gridImageCornerDp
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 rows.forEachIndexed { rowIdx, rowItems ->
                     Row(
@@ -649,6 +665,7 @@ fun StatusMediaSection(
                                 pauseImageLoading = pauseImageLoading,
                                 onClick = { onMediaClick(items, globalIdx) },
                                 cornerRadius = gridCorner,
+                                imageUrl = item.feedPreviewUrl(reading.imageQualityTier, isSingle = false),
                                 modifier = Modifier
                                     .weight(1f)
                                     .aspectRatio(1f),
@@ -716,13 +733,15 @@ private fun SingleMediaPreview(
             .coerceAtMost(MAX_SINGLE_IMAGE_HEIGHT_RATIO)
             .coerceAtLeast(0.1f)
 
-        var measuredSize by remember(item.id, item.singlePreviewUrl) {
+        val reading = FolioDesign.readingStyle
+        val previewUrl = item.feedPreviewUrl(reading.imageQualityTier, isSingle = true)
+        var measuredSize by remember(item.id, previewUrl) {
             mutableStateOf<Pair<Int, Int>?>(null)
         }
         val effectiveW = if (item.width > 0) item.width else measuredSize?.first ?: 0
         val effectiveH = if (item.height > 0) item.height else measuredSize?.second ?: 0
 
-        val singleCorner = FolioDesign.readingStyle.singleImageCornerDp
+        val singleCorner = reading.singleImageCornerDp
         if (effectiveW > 0 && effectiveH > 0 && effectiveW < effectiveH) {
             val ratio = effectiveW.toFloat() / effectiveH.toFloat()
             val targetHeight = minOf(containerWidth / ratio, maxPreviewHeight)
@@ -739,7 +758,7 @@ private fun SingleMediaPreview(
                 modifier = Modifier
                     .width(targetWidth)
                     .height(targetHeight),
-                imageUrl = item.singlePreviewUrl,
+                imageUrl = previewUrl,
                 contentScale = ContentScale.Crop,
                 imageAlignment = if (item.type == WeiboMediaType.VIDEO) Alignment.Center else Alignment.TopCenter,
                 onIntrinsicSize = { w, h -> measuredSize = w to h },
@@ -759,7 +778,7 @@ private fun SingleMediaPreview(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(targetHeight),
-                imageUrl = item.singlePreviewUrl,
+                imageUrl = previewUrl,
                 contentScale = ContentScale.Crop,
                 imageAlignment = if (spec.cropped && spec.portrait) Alignment.TopCenter else Alignment.Center,
                 onIntrinsicSize = { w, h -> measuredSize = w to h },
@@ -823,7 +842,7 @@ private fun MediaTile(
 ) {
     val tokens = FolioDesign.tokens
     val transitionRegistry = LocalMediaTransitionRegistry.current
-    val transitionKey = mediaTransitionKey(item.id, imageUrl)
+    val transitionKey = mediaTransitionKey(item.id, item.thumbnailUrl)
     val shape = RoundedCornerShape(cornerRadius)
     Box(
         modifier = modifier
@@ -918,6 +937,7 @@ private fun ActionCounter(
     fallbackLabel: String,
     highlighted: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val tokens = FolioDesign.tokens
@@ -925,7 +945,13 @@ private fun ActionCounter(
     Row(
         modifier = modifier
             .clip(CircleShape)
-            .clickable(onClick = onClick)
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                } else {
+                    Modifier.clickable(onClick = onClick)
+                },
+            )
             .padding(horizontal = 6.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),

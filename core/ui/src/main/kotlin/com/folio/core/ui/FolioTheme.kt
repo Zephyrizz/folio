@@ -121,11 +121,16 @@ data class FolioReadingStyle(
     val avatarCornerPercent: Int = 50,
     val gridImageCornerDp: Dp = 10.dp,
     val singleImageCornerDp: Dp = 14.dp,
+    val showStatusDividers: Boolean = true,
+    val imageQualityTier: Int = 2,
+    val longPressLikeEnabled: Boolean = false,
+    val showAuthorBadgeInComments: Boolean = true,
 )
 
 val LocalFolioTokens = staticCompositionLocalOf { LightFolioTokens }
 val LocalStatusFontSizeSp = staticCompositionLocalOf { 16 }
 val LocalFolioReadingStyle = staticCompositionLocalOf { FolioReadingStyle() }
+val LocalOnShowToast = staticCompositionLocalOf<(String) -> Unit> { {} }
 
 object FolioDesign {
     val tokens: FolioDesignTokens
@@ -289,6 +294,8 @@ fun FolioTheme(
     accentStyle: FolioAccentStyle = FolioAccentStyle.CLASSIC_GALLERY,
     statusFontSizeSp: Int = 16,
     readingStyle: FolioReadingStyle = FolioReadingStyle(statusFontSizeSp = statusFontSizeSp),
+    hapticsEnabled: Boolean = true,
+    onShowHint: (String) -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     val baseTokens = if (darkTheme) DarkFolioTokens else LightFolioTokens
@@ -351,6 +358,8 @@ fun FolioTheme(
         LocalFolioTokens provides effectiveTokens,
         LocalStatusFontSizeSp provides safeFontSp,
         LocalFolioReadingStyle provides effectiveReadingStyle,
+        LocalHapticsEnabled provides hapticsEnabled,
+        LocalOnShowToast provides onShowHint,
     ) {
         MaterialTheme(
             colorScheme = baseColorScheme,

@@ -43,6 +43,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import com.folio.core.database.UnreadBadgeCategory
+import com.folio.core.database.UnreadBadgeStyle
 import com.folio.core.network.WeiboMediaItem
 import com.folio.core.ui.rememberFolioHaptics
 import androidx.compose.ui.Alignment
@@ -78,6 +80,7 @@ data class MessageNoticeFeedUiState(
     val isLoadingMore: Boolean = false,
     val hasMore: Boolean = false,
     val nextPage: Int = 2,
+    val nextMaxId: String? = null,
     val errorMessage: String? = null,
     val requiresLogin: Boolean = false,
 )
@@ -91,6 +94,8 @@ fun MessageCenterContent(
     listState: LazyListState,
     pollingEnabled: Boolean,
     pollingIntervalMinutes: Int,
+    unreadBadgeStyle: UnreadBadgeStyle = UnreadBadgeStyle.DOT_ONLY,
+    enabledBadgeCategories: Set<String> = UnreadBadgeCategory.defaultKeys(),
     bottomInsetExtra: Dp,
     requiresLogin: Boolean,
     onSelectCategory: (MessageCategory) -> Unit,
@@ -140,7 +145,14 @@ fun MessageCenterContent(
         ) {
             MessageCategory.entries.forEach { category ->
                 val selected = selectedCategory == category
-                val count = unreadSummary.countFor(category)
+                val badgeKey = when (category) {
+                    MessageCategory.AT_STATUS, MessageCategory.AT_COMMENT -> UnreadBadgeCategory.MENTION.key
+                    MessageCategory.RECEIVED_COMMENT, MessageCategory.SENT_COMMENT -> UnreadBadgeCategory.COMMENT.key
+                    MessageCategory.LIKES -> UnreadBadgeCategory.LIKE.key
+                    MessageCategory.NEW_FOLLOWERS -> UnreadBadgeCategory.FOLLOWER.key
+                }
+                val rawCount = unreadSummary.countFor(category)
+                val count = if (badgeKey in enabledBadgeCategories) rawCount else 0
                 Row(
                     modifier = Modifier
                         .folioRaisedSurface(
@@ -161,23 +173,32 @@ fun MessageCenterContent(
                         ),
                         color = if (selected) tokens.canvas else tokens.inkPrimary,
                     )
-                    if (count > 0) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(tokens.semanticRed)
-                                .padding(horizontal = 5.dp, vertical = 1.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = if (count > 99) "99+" else count.toString(),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFeatureSettings = "tnum",
-                                ),
-                                color = Color.White,
+                    if (count > 0 && unreadBadgeStyle != UnreadBadgeStyle.HIDDEN) {
+                        if (unreadBadgeStyle == UnreadBadgeStyle.DOT_ONLY) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(tokens.semanticRed),
                             )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(tokens.semanticRed)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (count > 99) "99+" else count.toString(),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = Color.White,
+                                )
+                            }
                         }
                     }
                 }
@@ -217,9 +238,14 @@ fun MessageCenterContent(
                     color = tokens.inkSecondary,
                 )
             }
-            if (unreadSummary.totalInteractCount > 0) {
+            val filteredInteractCount =
+                (if (UnreadBadgeCategory.COMMENT.key in enabledBadgeCategories) unreadSummary.cmt else 0) +
+                    (if (UnreadBadgeCategory.MENTION.key in enabledBadgeCategories) unreadSummary.mentionStatus + unreadSummary.mentionCmt else 0) +
+                    (if (UnreadBadgeCategory.LIKE.key in enabledBadgeCategories) unreadSummary.attitude else 0) +
+                    (if (UnreadBadgeCategory.FOLLOWER.key in enabledBadgeCategories) unreadSummary.follower else 0)
+            if (filteredInteractCount > 0 && unreadBadgeStyle == UnreadBadgeStyle.NUMBER_AND_DOT) {
                 Text(
-                    text = "未读 ${unreadSummary.totalInteractCount}",
+                    text = "未读 $filteredInteractCount",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.SemiBold,
                         fontFeatureSettings = "tnum",
@@ -346,28 +372,31 @@ private fun MessageNoticeRow(
                     user = item.user,
                     modifier = Modifier.clickable { onUserClick(item.user) },
                 )
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onUserClick(item.user) },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart,
                 ) {
-                    Text(
-                        text = item.user.screenName,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = tokens.inkPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (item.user.verified) {
-                        Icon(
-                            imageVector = Icons.Rounded.Verified,
-                            contentDescription = "认证用户",
-                            tint = tokens.searchBlue,
-                            modifier = Modifier.size(14.dp),
+                    Row(
+                        modifier = Modifier.clickable { onUserClick(item.user) },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = item.user.screenName,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = tokens.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
+                        if (item.user.verified) {
+                            Icon(
+                                imageVector = Icons.Rounded.Verified,
+                                contentDescription = "认证用户",
+                                tint = tokens.searchBlue,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
                     }
                 }
 
@@ -459,7 +488,6 @@ private fun MessageNoticeRow(
             if (target != null) {
                 CompactTargetStatusPreview(
                     status = target,
-                    hasAnchorComment = !item.anchorCommentId.isNullOrBlank(),
                     onOpenThumbnail = { mediaItems -> onMediaClick(mediaItems, 0) },
                     onClick = onOpenTarget,
                 )
@@ -472,7 +500,6 @@ private fun MessageNoticeRow(
 @Composable
 private fun CompactTargetStatusPreview(
     status: WeiboStatus,
-    hasAnchorComment: Boolean,
     onOpenThumbnail: (List<WeiboMediaItem>) -> Unit,
     onClick: () -> Unit,
 ) {
@@ -525,13 +552,6 @@ private fun CompactTargetStatusPreview(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (hasAnchorComment) {
-                Text(
-                    text = "定位到该条评论",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = tokens.searchBlue,
-                )
-            }
         }
     }
 }

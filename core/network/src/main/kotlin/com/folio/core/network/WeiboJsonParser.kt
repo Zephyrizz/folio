@@ -18,7 +18,9 @@ import kotlinx.serialization.json.put
  */
 object WeiboJsonParser {
     private val htmlTagRegex = Regex("<[^>]+>")
-    private val emojiImgRegex = Regex("""<img[^>]*\balt\s*=\s*["'](\[[^"']+\])["'][^>]*>""", RegexOption.IGNORE_CASE)
+    private val emojiImgRegex = Regex("""<img[^>]*\b(?:alt|title)\s*=\s*(?:["'](\[[^"']+\])["']|(\[[^\s"'<>]+\]))[^>]*>""", RegexOption.IGNORE_CASE)
+    private val subtitleTokenSplitRegex = Regex("""[^a-z0-9]+""")
+    private val genericSubtitleLabelRegex = Regex("""^[a-z0-9_\-\s]*(?:subtitle|subtitles|caption|captions|media_sub|sub)[a-z0-9_\-\s]*$""", RegexOption.IGNORE_CASE)
     private val commentImgHrefRegex = Regex(
         """<a[^>]+href\s*=\s*["'](https?://[^"']*sinaimg\.cn[^"']+)["'][^>]*>[^<]*图[^<]*</a>""",
         RegexOption.IGNORE_CASE,
@@ -1050,17 +1052,8 @@ object WeiboJsonParser {
 
         fun addSubtitle(rawLabel: String, langHint: String, rawUrl: String?, mime: String) {
             val safe = ensureHttps(rawUrl.orEmpty())
-            if (!safe.startsWith("https://") || !seenSubtitleUrls.add(safe)) return
-            val combined = "$langHint $rawLabel".lowercase()
-            val (lang, friendly) = when {
-                combined.contains("zh") || combined.contains("cn") || combined.contains("chs") ||
-                    combined.contains("cht") || combined.contains("hans") || combined.contains("hant") ||
-                    combined.contains("中文") -> "zh" to "中文字幕"
-                combined.contains("en") || combined.contains("英文") -> "en" to "英文字幕"
-                combined.contains("ja") || combined.contains("jp") || combined.contains("日文") -> "ja" to "日文字幕"
-                combined.contains("ko") || combined.contains("kr") || combined.contains("韩文") -> "ko" to "韩文字幕"
-                else -> langHint.lowercase() to "外挂字幕"
-            }
+            if (!safe.startsWith("https://") || !seenSubtitleUrls.add(canonicalSubtitleKey(safe))) return
+            val (lang, friendly) = classifySubtitleTrack(rawLabel, langHint, safe)
             subtitles += VideoSubtitleTrack(
                 label = friendly,
                 language = lang,
@@ -1080,11 +1073,17 @@ object WeiboJsonParser {
             mime: String = "",
             protocol: String = "",
             bitrate: Long = 0L,
+            subtitleLangHint: String = "",
         ) {
             val safe = ensureHttps(rawUrl.orEmpty())
             if (!safe.startsWith("https://")) return
             if (isSubtitleEntry(rawLabel, mime, protocol, safe)) {
-                addSubtitle(rawLabel, "", safe, mime)
+                addSubtitle(rawLabel, subtitleLangHint, safe, mime)
+                return
+            }
+            if (protocol.equals("dash", ignoreCase = true) &&
+                !safe.substringBefore('?').endsWith(".mpd", ignoreCase = true)
+            ) {
                 return
             }
             if (isNonVideoStream(rawLabel, mime, safe)) return
@@ -1156,10 +1155,22 @@ object WeiboJsonParser {
                 val rawLabel = meta?.nonBlankStr("label")
                     ?: meta?.nonBlankStr("quality_label")
                     ?: meta?.nonBlankStr("quality_desc")
+                    ?: meta?.nonBlankStr("display_name")
                     ?: playInfo.nonBlankStr("label")
                     ?: playInfo.nonBlankStr("quality_desc")
                     ?: playInfo.nonBlankStr("quality_label")
                     ?: ""
+                val subtitleLangHint = listOfNotNull(
+                    meta?.nonBlankStr("language"),
+                    meta?.nonBlankStr("lang"),
+                    meta?.nonBlankStr("lan"),
+                    meta?.nonBlankStr("quality_desc"),
+                    meta?.nonBlankStr("display_name"),
+                    playInfo.nonBlankStr("language"),
+                    playInfo.nonBlankStr("lang"),
+                    playInfo.nonBlankStr("lan"),
+                    playInfo.nonBlankStr("quality_desc"),
+                ).distinct().joinToString(" ")
                 val codec = playInfo.str("video_codec")
                     ?: playInfo.str("video_codecs")
                     ?: meta?.str("video_codec")
@@ -1192,6 +1203,7 @@ object WeiboJsonParser {
                     mime = mime,
                     protocol = protocol,
                     bitrate = bitrate,
+                    subtitleLangHint = subtitleLangHint,
                 )
             }
         }
@@ -1204,8 +1216,20 @@ object WeiboJsonParser {
                             ?: el.nonBlankStr("srt_url")
                             ?: el.nonBlankStr("vtt_url")
                             ?: el.nonBlankStr("subtitle_url")
-                        val lang = el.nonBlankStr("language") ?: el.nonBlankStr("lang").orEmpty()
-                        val label = el.nonBlankStr("label") ?: el.nonBlankStr("name") ?: lang
+                        val lang = el.nonBlankStr("language")
+                            ?: el.nonBlankStr("lang")
+                            ?: el.nonBlankStr("lan")
+                            ?: el.nonBlankStr("locale")
+                            ?: el.nonBlankStr("language_code")
+                            ?: ""
+                        val label = el.nonBlankStr("language_desc")
+                            ?: el.nonBlankStr("lan_doc")
+                            ?: el.nonBlankStr("display_name")
+                            ?: el.nonBlankStr("title")
+                            ?: el.nonBlankStr("label")
+                            ?: el.nonBlankStr("name")
+                            ?: el.nonBlankStr("desc")
+                            ?: lang
                         val mime = el.nonBlankStr("mime").orEmpty()
                         addSubtitle(label, lang, subUrl, mime)
                     }
@@ -1257,11 +1281,125 @@ object WeiboJsonParser {
             .distinctBy { it.label }
             .map { VideoQualityOption(label = it.label, url = it.url) }
 
-        val sortedSubtitles = subtitles.sortedBy { if (it.language == "zh") 0 else 1 }
+        val sortedRawSubtitles = subtitles.sortedBy {
+            when {
+                it.language == "zh" -> 0
+                it.language.startsWith("zh-") || it.language == "bilingual" -> 1
+                else -> 2
+            }
+        }
+        val labelCounts = hashMapOf<String, Int>()
+        val sortedSubtitles = sortedRawSubtitles.map { track ->
+            val count = (labelCounts[track.label] ?: 0) + 1
+            labelCounts[track.label] = count
+            if (count == 1) track else track.copy(label = "${track.label} ($count)")
+        }
         return VideoStreamBundle(
             qualities = dedupedQualities,
             subtitles = sortedSubtitles,
         )
+    }
+
+    internal fun canonicalSubtitleKey(url: String): String =
+        url.substringBefore('?').lowercase()
+
+    internal fun classifySubtitleTrack(rawLabel: String, langHint: String, url: String): Pair<String, String> {
+        fun detectFromText(text: String): Pair<String, String>? {
+            val lower = text.lowercase()
+            if (lower.isBlank()) return null
+            val tokens = subtitleTokenSplitRegex.split(lower).filter { it.isNotBlank() }.toSet()
+
+            val hasHant = "cht" in tokens || "hant" in tokens || "tw" in tokens || "hk" in tokens ||
+                lower.contains("繁体") || lower.contains("繁體")
+            val hasZh = hasHant || "zh" in tokens || "cn" in tokens || "chs" in tokens ||
+                "hans" in tokens || "chi" in tokens || "zho" in tokens || "cmn" in tokens ||
+                lower.contains("中文") || lower.contains("简体") || lower.contains("簡體") ||
+                lower.contains("国语") || lower.contains("普通话") ||
+                lower.contains("中英") || lower.contains("中日") || lower.contains("中韩") ||
+                lower.contains("chinese") || lower.contains("mandarin")
+            val hasEn = "en" in tokens || "eng" in tokens || "us" in tokens || "uk" in tokens ||
+                lower.contains("英文") || lower.contains("英语") || lower.contains("中英") ||
+                lower.contains("english")
+            val hasJa = "ja" in tokens || "jp" in tokens || "jpn" in tokens ||
+                lower.contains("日文") || lower.contains("日语") || lower.contains("中日") ||
+                lower.contains("japanese")
+            val hasKo = "ko" in tokens || "kr" in tokens || "kor" in tokens ||
+                lower.contains("韩文") || lower.contains("韩语") || lower.contains("中韩") ||
+                lower.contains("korean")
+            val hasFr = "fr" in tokens || "fra" in tokens || "fre" in tokens ||
+                lower.contains("法文") || lower.contains("法语") || lower.contains("french")
+            val hasDe = "de" in tokens || "deu" in tokens || "ger" in tokens ||
+                lower.contains("德文") || lower.contains("德语") || lower.contains("german")
+            val hasEs = "es" in tokens || "spa" in tokens ||
+                lower.contains("西语") || lower.contains("西班牙语") || lower.contains("spanish")
+            val hasRu = "ru" in tokens || "rus" in tokens ||
+                lower.contains("俄文") || lower.contains("俄语") || lower.contains("russian")
+            val hasPt = "pt" in tokens || "por" in tokens ||
+                lower.contains("葡语") || lower.contains("葡萄牙语") || lower.contains("portuguese")
+            val hasTh = "th" in tokens || "tha" in tokens ||
+                lower.contains("泰语") || lower.contains("泰文") || lower.contains("thai")
+            val hasVi = "vi" in tokens || "vie" in tokens ||
+                lower.contains("越南语") || lower.contains("越语") || lower.contains("vietnamese")
+            val hasAr = "ar" in tokens || "ara" in tokens ||
+                lower.contains("阿拉伯语") || lower.contains("arabic")
+            val hasYue = "yue" in tokens || lower.contains("粤语") || lower.contains("廣東話") || lower.contains("cantonese")
+            val hasBilingual = "bilingual" in tokens || "dual" in tokens ||
+                lower.contains("双语") || lower.contains("雙語")
+
+            // Bilingual combinations MUST be checked before single-language Chinese.
+            return when {
+                hasZh && hasEn -> "zh-en" to "中英双语"
+                hasZh && hasJa -> "zh-ja" to "中日双语"
+                hasZh && hasKo -> "zh-ko" to "中韩双语"
+                hasBilingual -> "bilingual" to "双语字幕"
+                hasYue -> "yue" to "粤语字幕"
+                hasJa -> "ja" to "日文字幕"
+                hasKo -> "ko" to "韩文字幕"
+                hasEn -> "en" to "英文字幕"
+                hasFr -> "fr" to "法文字幕"
+                hasDe -> "de" to "德文字幕"
+                hasEs -> "es" to "西语字幕"
+                hasRu -> "ru" to "俄文字幕"
+                hasPt -> "pt" to "葡语字幕"
+                hasTh -> "th" to "泰语字幕"
+                hasVi -> "vi" to "越语字幕"
+                hasAr -> "ar" to "阿语字幕"
+                hasHant -> "zh-hant" to "繁体中文"
+                hasZh -> "zh" to "中文字幕"
+                else -> null
+            }
+        }
+
+        val primaryText = "$langHint $rawLabel".trim()
+        detectFromText(primaryText)?.let { return it }
+
+        // Only inspect URL path filename and label/lang query params — NEVER the host domain (.cn).
+        val withoutFragment = url.substringBefore('#')
+        val withoutSchemeAndHost = withoutFragment
+            .substringAfter("://", "")
+            .substringAfter('/', "")
+        val pathPart = withoutSchemeAndHost.substringBefore('?')
+        val fileName = pathPart.substringAfterLast('/').substringBeforeLast('.')
+        val queryPart = withoutSchemeAndHost.substringAfter('?', "")
+        val queryHints = if (queryPart.isNotBlank()) {
+            queryPart.split('&').mapNotNull { kv ->
+                val key = kv.substringBefore('=').lowercase()
+                val value = kv.substringAfter('=', "")
+                if (key == "label" || key == "lang" || key == "language" || key == "lan") value else null
+            }
+        } else {
+            emptyList()
+        }
+        val urlHintText = (listOf(fileName) + queryHints).filter { it.isNotBlank() }.joinToString(" ")
+        detectFromText(urlHintText)?.let { return it }
+
+        val cleanRawLabel = rawLabel.trim()
+        val fallbackLabel = if (cleanRawLabel.isNotBlank() && !genericSubtitleLabelRegex.matches(cleanRawLabel)) {
+            cleanRawLabel
+        } else {
+            "外挂字幕"
+        }
+        return langHint.trim().lowercase() to fallbackLabel
     }
 
     fun parseVideoComponentPlayInfo(root: JsonObject): VideoStreamBundle {
@@ -1278,7 +1416,7 @@ object WeiboJsonParser {
         if (raw.isBlank()) return ""
         WeiboEmojiRegistry.registerFromHtml(raw)
         return raw
-            .replace(emojiImgRegex, "$1")
+            .replace(emojiImgRegex) { m -> m.groupValues[1].ifEmpty { m.groupValues[2] } }
             .replace("<br />", "\n")
             .replace("<br/>", "\n")
             .replace("<br>", "\n")
@@ -2710,6 +2848,7 @@ object WeiboJsonParser {
                 appendObjects(dataEl["comments"] as? JsonArray)
                 appendObjects(dataEl["statuses"] as? JsonArray)
                 appendObjects(dataEl["attitudes"] as? JsonArray)
+                appendObjects(dataEl["like_list"] as? JsonArray)
                 appendObjects(dataEl["users"] as? JsonArray)
                 appendCards(dataEl["cards"] as? JsonArray)
             }
@@ -2718,6 +2857,7 @@ object WeiboJsonParser {
         appendObjects(root["comments"] as? JsonArray)
         appendObjects(root["statuses"] as? JsonArray)
         appendObjects(root["attitudes"] as? JsonArray)
+        appendObjects(root["like_list"] as? JsonArray)
         appendObjects(root["users"] as? JsonArray)
         appendCards(root["cards"] as? JsonArray)
 
@@ -2729,11 +2869,24 @@ object WeiboJsonParser {
             }
         }.distinctBy { it.id }
 
+        val hasExplicitMaxId = (dataObj?.containsKey("max_id_str") == true) ||
+            (dataObj?.containsKey("max_id") == true) ||
+            root.containsKey("max_id_str") ||
+            root.containsKey("max_id")
+        val rawMaxId = dataObj?.nonBlankStr("max_id_str")
+            ?: dataObj?.nonBlankStr("max_id")
+            ?: root.nonBlankStr("max_id_str")
+            ?: root.nonBlankStr("max_id")
+            ?: dataObj?.nonBlankStr("next_cursor")
+        val normalizedMaxId = rawMaxId?.takeIf { it != "0" }
+        val nextMaxId = normalizedMaxId ?: if (!hasExplicitMaxId) items.lastOrNull()?.id else null
+
         val totalNumber = root["total_number"]?.jsonPrimitive?.intOrNull
             ?: dataObj?.get("total_number")?.jsonPrimitive?.intOrNull
         val maxPage = dataObj?.get("max")?.jsonPrimitive?.intOrNull
             ?: root["max"]?.jsonPrimitive?.intOrNull
         val hasMore = items.isNotEmpty() && when {
+            hasExplicitMaxId -> !normalizedMaxId.isNullOrBlank()
             maxPage != null -> page < maxPage
             totalNumber != null -> items.size < totalNumber
             else -> items.size >= 10
@@ -2742,6 +2895,7 @@ object WeiboJsonParser {
             items = items,
             nextPage = page + 1,
             hasMore = hasMore,
+            nextMaxId = nextMaxId,
         )
     }
 
@@ -2779,8 +2933,40 @@ object WeiboJsonParser {
         WeiboEmojiRegistry.registerFromHtml(htmlText)
         val rawText = cleanHtmlText(obj.str("text_raw") ?: preserveInlineImageLinksInHtml(htmlText))
 
+        val rawStatusObj = obj["status"] as? JsonObject
+        val objectObj = obj["object"] as? JsonObject
+        val objectType = (
+            obj.nonBlankStr("object_type")
+                ?: obj.nonBlankStr("attitude_object_type")
+                ?: obj.nonBlankStr("type")
+                ?: ""
+            ).lowercase()
+        val statusIsComment = category == MessageCategory.LIKES && rawStatusObj != null && (
+            rawStatusObj["status"] is JsonObject ||
+                rawStatusObj.nonBlankStr("rootidstr") != null ||
+                rawStatusObj.nonBlankStr("rootid") != null ||
+                rawStatusObj["reply_comment"] is JsonObject ||
+                rawStatusObj["floor_number"] != null ||
+                objectType.contains("comment")
+            )
+        val likedCommentObj = if (category == MessageCategory.LIKES) {
+            (obj["comment"] as? JsonObject)
+                ?: (obj["reply_comment"] as? JsonObject)
+                ?: (obj["ori_comment"] as? JsonObject)
+                ?: objectObj?.takeIf {
+                    objectType.contains("comment") ||
+                        it["status"] is JsonObject ||
+                        it.nonBlankStr("rootidstr") != null ||
+                        it.nonBlankStr("rootid") != null
+                }
+                ?: rawStatusObj?.takeIf { statusIsComment }
+        } else {
+            null
+        }
         val replyCommentObj = (obj["reply_comment"] as? JsonObject) ?: (obj["comment"] as? JsonObject)
-        val replySnippet = replyCommentObj?.let { rc ->
+        val activeCommentObj = if (category == MessageCategory.LIKES) likedCommentObj else replyCommentObj
+
+        val replySnippet = activeCommentObj?.let { rc ->
             val rcUser = (rc["user"] as? JsonObject)?.str("screen_name").orEmpty()
             val rcBody = cleanHtmlText(rc.str("text_raw") ?: rc.str("text").orEmpty())
             when {
@@ -2790,28 +2976,72 @@ object WeiboJsonParser {
             }
         }.orEmpty()
 
-        val targetObj = (obj["status"] as? JsonObject)
-            ?: (obj["mblog"] as? JsonObject)
-            ?: (obj["retweeted_status"] as? JsonObject)
+        val targetObj = if (category == MessageCategory.LIKES && statusIsComment) {
+            (rawStatusObj?.get("status") as? JsonObject)
+                ?: (obj["ori_status"] as? JsonObject)
+                ?: (obj["mblog"] as? JsonObject)
+        } else {
+            rawStatusObj
+                ?: (activeCommentObj?.get("status") as? JsonObject)
+                ?: (obj["ori_status"] as? JsonObject)
+                ?: (obj["mblog"] as? JsonObject)
+                ?: (obj["retweeted_status"] as? JsonObject)
+        }
         val targetStatus = targetObj?.let(::parseStatus)
 
         val targetMid = when (category) {
             MessageCategory.AT_STATUS -> obj.str("mid") ?: obj.str("idstr") ?: obj.str("id") ?: targetStatus?.mid
             else -> targetStatus?.mid
-                ?: (replyCommentObj?.get("status") as? JsonObject)?.let { it.str("mid") ?: it.str("idstr") ?: it.str("id") }
+                ?: (activeCommentObj?.get("status") as? JsonObject)?.let {
+                    it.nonBlankStr("mid") ?: it.nonBlankStr("idstr") ?: it.nonBlankStr("id")
+                }
+                ?: obj.nonBlankStr("ori_mid")
         }
         val anchorCommentId = when (category) {
             MessageCategory.AT_COMMENT,
             MessageCategory.RECEIVED_COMMENT,
             MessageCategory.SENT_COMMENT,
             -> itemId
-            MessageCategory.LIKES -> replyCommentObj?.let { it.str("idstr") ?: it.str("id") }
+            MessageCategory.LIKES -> likedCommentObj?.let {
+                it.nonBlankStr("idstr") ?: it.nonBlankStr("id") ?: it.nonBlankStr("mid")
+            }
             else -> null
+        }
+        val rawAnchorRootId = when (category) {
+            MessageCategory.AT_COMMENT,
+            MessageCategory.RECEIVED_COMMENT,
+            MessageCategory.SENT_COMMENT,
+            -> obj.nonBlankStr("rootidstr")
+                ?: obj.nonBlankStr("rootid")
+                ?: replyCommentObj?.let {
+                    it.nonBlankStr("rootidstr")
+                        ?: it.nonBlankStr("rootid")
+                        ?: it.nonBlankStr("idstr")
+                        ?: it.nonBlankStr("id")
+                }
+            MessageCategory.LIKES -> likedCommentObj?.let {
+                it.nonBlankStr("rootidstr") ?: it.nonBlankStr("rootid")
+            }
+            else -> null
+        }
+        val anchorRootCommentId = rawAnchorRootId?.takeIf {
+            it.isNotBlank() && it != "0" && it != anchorCommentId
+        }
+        val anchorRootComment = if (anchorRootCommentId != null) {
+            val candidateObj = when (category) {
+                MessageCategory.LIKES -> (likedCommentObj?.get("reply_comment") as? JsonObject)
+                    ?.takeIf { (it.nonBlankStr("idstr") ?: it.nonBlankStr("id")) == anchorRootCommentId }
+                else -> replyCommentObj
+                    ?.takeIf { (it.nonBlankStr("idstr") ?: it.nonBlankStr("id")) == anchorRootCommentId }
+            }
+            candidateObj?.let(::parseComment)
+        } else {
+            null
         }
 
         val displayText = when {
-            category == MessageCategory.LIKES && rawText.isBlank() -> {
-                if (replyCommentObj != null) "赞了你的评论" else "赞了这条微博"
+            category == MessageCategory.LIKES && (rawText.isBlank() || rawText == "赞") -> {
+                if (likedCommentObj != null) "赞了你的评论" else "赞了这条微博"
             }
             rawText.isNotBlank() -> rawText
             replySnippet.isNotBlank() -> replySnippet
@@ -2838,6 +3068,8 @@ object WeiboJsonParser {
             targetStatus = targetStatus,
             targetMid = targetMid,
             anchorCommentId = anchorCommentId,
+            anchorRootCommentId = anchorRootCommentId,
+            anchorRootComment = anchorRootComment,
             links = links,
         )
     }

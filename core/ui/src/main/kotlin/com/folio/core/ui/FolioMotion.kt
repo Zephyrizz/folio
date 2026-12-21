@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
@@ -89,10 +90,16 @@ object FolioMotion {
  * Linear-motor differentiated haptic feedback helper using native Android
  * `HapticFeedbackConstants` (zero `VIBRATE` permission required).
  */
+val LocalHapticsEnabled = staticCompositionLocalOf { true }
+
 @Stable
-class FolioHaptics(private val view: View) {
+class FolioHaptics(
+    private val view: View,
+    private val enabled: Boolean = true,
+) {
 
     fun tick() {
+        if (!enabled) return
         val code = if (Build.VERSION.SDK_INT >= 34) {
             HapticFeedbackConstants.SEGMENT_TICK
         } else {
@@ -102,6 +109,7 @@ class FolioHaptics(private val view: View) {
     }
 
     fun toggle(on: Boolean) {
+        if (!enabled) return
         val code = if (Build.VERSION.SDK_INT >= 34) {
             if (on) HapticFeedbackConstants.TOGGLE_ON else HapticFeedbackConstants.TOGGLE_OFF
         } else {
@@ -111,6 +119,7 @@ class FolioHaptics(private val view: View) {
     }
 
     fun confirm() {
+        if (!enabled) return
         val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             HapticFeedbackConstants.CONFIRM
         } else {
@@ -120,10 +129,12 @@ class FolioHaptics(private val view: View) {
     }
 
     fun like() {
+        if (!enabled) return
         view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
     }
 
     fun reject() {
+        if (!enabled) return
         val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             HapticFeedbackConstants.REJECT
         } else {
@@ -136,7 +147,8 @@ class FolioHaptics(private val view: View) {
 @Composable
 fun rememberFolioHaptics(): FolioHaptics {
     val view = LocalView.current
-    return remember(view) { FolioHaptics(view) }
+    val enabled = LocalHapticsEnabled.current
+    return remember(view, enabled) { FolioHaptics(view, enabled) }
 }
 
 /**

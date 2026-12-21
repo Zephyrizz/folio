@@ -2,6 +2,8 @@ package com.folio.feature.timeline.detail
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -68,6 +70,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import androidx.compose.ui.Alignment
@@ -90,7 +93,9 @@ import com.folio.core.network.WeiboMediaItem
 import com.folio.core.network.WeiboStatus
 import com.folio.core.network.WeiboTimeFormatter
 import com.folio.core.network.WeiboUser
+import com.folio.core.ui.FolioAuthorBadgePill
 import com.folio.core.ui.FolioDesign
+import com.folio.core.ui.FolioEaseOut
 import com.folio.core.ui.FolioHairlineDivider
 import com.folio.core.ui.LocalMediaTransitionRegistry
 import com.folio.core.ui.StatusMediaSection
@@ -147,14 +152,58 @@ fun StatusDetailScreen(
     val listState = rememberLazyListState()
 
     val anchorId = state.anchorCommentId
-    LaunchedEffect(anchorId, state.comments, state.selectedTab) {
-        if (!anchorId.isNullOrBlank() && state.selectedTab == StatusDetailTab.COMMENTS) {
+    val anchorRootId = state.anchorRootCommentId
+    val anchorKey = if (!anchorId.isNullOrBlank() || !anchorRootId.isNullOrBlank()) {
+        "$anchorId:$anchorRootId"
+    } else {
+        null
+    }
+    var lastScrolledAnchorKey by remember(status.mid) { mutableStateOf<String?>(null) }
+    var triggeredFlashKey by remember(status.mid) { mutableStateOf<String?>(null) }
+    var activeFlashTrigger by remember(status.mid) { mutableStateOf<String?>(null) }
+    var pageEntered by remember(status.mid) { mutableStateOf(false) }
+    val anchorHighlightAlpha = remember(status.mid) { Animatable(0f) }
+    LaunchedEffect(status.mid) {
+        delay(280L)
+        pageEntered = true
+    }
+    LaunchedEffect(anchorKey, state.comments, state.commentsLoading, state.selectedTab, pageEntered, state.activeSubCommentRoot) {
+        if (anchorKey != null && state.selectedTab == StatusDetailTab.COMMENTS) {
             val matchIdx = state.comments.indexOfFirst { c ->
-                c.id == anchorId || c.mid == anchorId || c.subComments.any { it.id == anchorId }
+                matchesAnchoredComment(c, anchorId, anchorRootId)
             }
             if (matchIdx >= 0) {
-                // Header (1) + TabRow (1) + SortBar (1) = 3 items before comment list
-                listState.animateScrollToItem(3 + matchIdx)
+                if (lastScrolledAnchorKey != anchorKey) {
+                    lastScrolledAnchorKey = anchorKey
+                    // Header (1) + TabRow (1) + SortBar (1) = 3 items before comment list
+                    listState.animateScrollToItem(3 + matchIdx)
+                }
+                val matchedComment = state.comments[matchIdx]
+                val isTopLevelTarget = (anchorRootId.isNullOrBlank() || anchorRootId == anchorId) &&
+                    (matchedComment.id == anchorId || matchedComment.mid == anchorId)
+                if (pageEntered &&
+                    !state.commentsLoading &&
+                    state.activeSubCommentRoot == null &&
+                    isTopLevelTarget &&
+                    triggeredFlashKey != anchorKey
+                ) {
+                    triggeredFlashKey = anchorKey
+                    activeFlashTrigger = anchorKey
+                }
+            }
+        }
+    }
+    LaunchedEffect(activeFlashTrigger) {
+        if (activeFlashTrigger == null) return@LaunchedEffect
+        try {
+            delay(120L)
+            anchorHighlightAlpha.snapTo(0f)
+            anchorHighlightAlpha.animateTo(1f, tween(durationMillis = 160, easing = FolioEaseOut))
+            delay(320L)
+            anchorHighlightAlpha.animateTo(0f, tween(durationMillis = 720, easing = FolioEaseOut))
+        } finally {
+            if (anchorHighlightAlpha.value > 0f) {
+                anchorHighlightAlpha.snapTo(0f)
             }
         }
     }
@@ -395,8 +444,20 @@ fun StatusDetailScreen(
                     controller.submitRepost("", isFastRepost = true)
                 },
                 onLikeClick = {
-                    haptics.like()
-                    onToggleLike(status)
+                    if (reading.longPressLikeEnabled) {
+                        onToast("已开启防误触，请长按点赞")
+                    } else {
+                        haptics.like()
+                        onToggleLike(status)
+                    }
+                },
+                onLikeLongClick = if (reading.longPressLikeEnabled) {
+                    {
+                        haptics.like()
+                        onToggleLike(status)
+                    }
+                } else {
+                    null
                 },
             )
         },
@@ -789,8 +850,9 @@ fun StatusDetailScreen(
                             }
                         }
                         else -> {
-                            if (!anchorId.isNullOrBlank() && state.comments.isNotEmpty() &&
-                                state.comments.none { c -> c.id == anchorId || c.mid == anchorId || c.subComments.any { it.id == anchorId } }
+                            if (anchorKey != null && !state.commentsLoading && state.comments.isNotEmpty() &&
+                                state.comments.none { c -> matchesAnchoredComment(c, anchorId, anchorRootId) } &&
+                                state.activeSubCommentRoot == null
                             ) {
                                 item(key = "anchor_hint") {
                                     Surface(
@@ -810,15 +872,28 @@ fun StatusDetailScreen(
                                 }
                             }
                             items(state.comments, key = { it.id }) { comment ->
-                                val isAnchored = !anchorId.isNullOrBlank() &&
-                                    (comment.id == anchorId || comment.mid == anchorId || comment.subComments.any { it.id == anchorId })
+                                val isAnchored = anchorKey != null &&
+                                    matchesAnchoredComment(comment, anchorId, anchorRootId)
                                 CommentRowItem(
                                     comment = comment,
-                                    isHighlighted = isAnchored,
+                                    statusAuthor = status.user,
+                                    highlightAlpha = if (isAnchored) anchorHighlightAlpha.value else 0f,
                                     onUserClick = onOpenUserProfile,
                                     onLikeClick = {
-                                        haptics.like()
-                                        controller.toggleCommentLike(comment)
+                                        if (reading.longPressLikeEnabled) {
+                                            onToast("已开启防误触，请长按点赞")
+                                        } else {
+                                            haptics.like()
+                                            controller.toggleCommentLike(comment)
+                                        }
+                                    },
+                                    onLikeLongClick = if (reading.longPressLikeEnabled) {
+                                        {
+                                            haptics.like()
+                                            controller.toggleCommentLike(comment)
+                                        }
+                                    } else {
+                                        null
                                     },
                                     onReplyClick = { controller.openCommentComposer(comment) },
                                     onOpenSubComments = { controller.openSubComments(comment) },
@@ -946,6 +1021,8 @@ fun StatusDetailScreen(
         SubCommentsSheet(
             rootComment = root,
             subComments = state.subComments,
+            statusAuthor = status.user,
+            anchorCommentId = state.activeSubCommentAnchorId ?: state.anchorCommentId,
             isLoading = state.subCommentsLoading,
             hasMore = state.subCommentsHasMore,
             loadMoreError = state.subCommentsLoadMoreError,
@@ -1187,12 +1264,40 @@ private fun DetailTabItem(
     }
 }
 
+internal fun matchesAnchoredComment(
+    comment: WeiboComment,
+    anchorCommentId: String?,
+    anchorRootCommentId: String?,
+): Boolean {
+    val cid = anchorCommentId?.takeIf { it.isNotBlank() }
+    val rid = anchorRootCommentId?.takeIf { it.isNotBlank() }
+    if (cid == null && rid == null) return false
+    if (cid != null && (comment.id == cid || comment.mid == cid)) return true
+    if (rid != null && (comment.id == rid || comment.mid == rid)) return true
+    if (cid != null && comment.subComments.any { it.id == cid || it.mid == cid }) return true
+    return false
+}
+
+internal fun isStatusAuthorUser(
+    commentUser: WeiboUser,
+    statusAuthor: WeiboUser,
+): Boolean {
+    val cUid = commentUser.uid.trim()
+    val aUid = statusAuthor.uid.trim()
+    if (cUid.isNotEmpty() && aUid.isNotEmpty()) return cUid == aUid
+    val cName = commentUser.screenName.trim()
+    val aName = statusAuthor.screenName.trim()
+    return cName.isNotEmpty() && aName.isNotEmpty() && cName == aName
+}
+
 @Composable
 private fun CommentRowItem(
     comment: WeiboComment,
-    isHighlighted: Boolean = false,
+    statusAuthor: WeiboUser? = null,
+    highlightAlpha: Float = 0f,
     onUserClick: (WeiboUser) -> Unit = {},
     onLikeClick: () -> Unit,
+    onLikeLongClick: (() -> Unit)? = null,
     onReplyClick: () -> Unit,
     onOpenSubComments: () -> Unit,
     onLongPress: () -> Unit,
@@ -1207,8 +1312,8 @@ private fun CommentRowItem(
         modifier = Modifier
             .fillMaxWidth()
             .then(
-                if (isHighlighted) {
-                    Modifier.background(tokens.surface)
+                if (highlightAlpha > 0.001f) {
+                    Modifier.background(tokens.inkPrimary.copy(alpha = 0.14f * highlightAlpha))
                 } else {
                     Modifier
                 },
@@ -1258,14 +1363,27 @@ private fun CommentRowItem(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text(
-                        text = comment.user.screenName,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable { onUserClick(comment.user) },
-                    )
+                    val showAuthorBadge = FolioDesign.readingStyle.showAuthorBadgeInComments &&
+                        statusAuthor != null &&
+                        isStatusAuthorUser(comment.user, statusAuthor)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = comment.user.screenName,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .clickable { onUserClick(comment.user) },
+                        )
+                        if (showAuthorBadge) {
+                            FolioAuthorBadgePill()
+                        }
+                    }
                     val displayCreatedAt = WeiboTimeFormatter.displayTime(
                         epochMillis = comment.createdAtEpochMs,
                         fallback = comment.createdAt,
@@ -1287,7 +1405,13 @@ private fun CommentRowItem(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .clickable(onClick = onLikeClick)
+                        .then(
+                            if (onLikeLongClick != null) {
+                                Modifier.combinedClickable(onClick = onLikeClick, onLongClick = onLikeLongClick)
+                            } else {
+                                Modifier.clickable(onClick = onLikeClick)
+                            },
+                        )
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -1362,12 +1486,18 @@ private fun CommentRowItem(
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
+                    val showSubBadges = FolioDesign.readingStyle.showAuthorBadgeInComments
                     comment.subComments.take(2).forEach { sub ->
                         WeiboRichText(
-                            text = "${sub.user.screenName}：${sub.textPlain}",
+                            text = sub.textPlain,
                             links = sub.links,
                             style = MaterialTheme.typography.bodySmall,
                             color = tokens.inkPrimary,
+                            leadingAuthorName = sub.user.screenName,
+                            leadingAuthorNameColor = tokens.searchBlue,
+                            showLeadingAuthorBadge = showSubBadges &&
+                                statusAuthor != null &&
+                                isStatusAuthorUser(sub.user, statusAuthor),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             onImageLinkClick = onOpenPic,
@@ -1459,6 +1589,7 @@ private fun DetailBottomBar(
     onRepostClick: () -> Unit,
     onFastRepostClick: () -> Unit,
     onLikeClick: () -> Unit,
+    onLikeLongClick: (() -> Unit)? = null,
 ) {
     val tokens = FolioDesign.tokens
     Column(
@@ -1508,7 +1639,19 @@ private fun DetailBottomBar(
                     tint = tokens.inkSecondary,
                 )
             }
-            IconButton(onClick = onLikeClick) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .then(
+                        if (onLikeLongClick != null) {
+                            Modifier.combinedClickable(onClick = onLikeClick, onLongClick = onLikeLongClick)
+                        } else {
+                            Modifier.clickable(onClick = onLikeClick)
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
                 Icon(
                     imageVector = if (status.liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
                     contentDescription = "点赞",

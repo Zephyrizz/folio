@@ -6,7 +6,9 @@ import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.media.AudioManager
+import android.util.Log
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -73,6 +75,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -104,9 +107,13 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -127,6 +134,9 @@ import com.folio.core.ui.computeFittedRect
 import com.folio.core.ui.lerpBounds
 import com.folio.core.ui.rememberFolioHaptics
 import com.folio.core.ui.resolveVideoAspectRatio
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -158,6 +168,7 @@ fun VideoPlayerOverlay(
     posterUrl: String = "",
     initialAspectRatio: Float = 0f,
     skipOpenTransition: Boolean = false,
+    preferHighQuality: Boolean = true,
     title: String = "",
     okHttpClient: OkHttpClient,
     videoPipBridge: VideoPipBridge,
@@ -202,7 +213,8 @@ fun VideoPlayerOverlay(
         }
     }
     var currentPlayingUrl by remember(videoKey) {
-        mutableStateOf(videoUrl.ifBlank { effectiveQualities.firstOrNull()?.url.orEmpty() })
+        val initial = selectPreferredInitialQualityUrl(effectiveQualities, videoUrl, preferHighQuality)
+        mutableStateOf(initial)
     }
     var userManuallySelectedQuality by remember(videoKey) { mutableStateOf(false) }
     val selectedQualityIdx = remember(effectiveQualities, currentPlayingUrl) {
@@ -221,9 +233,13 @@ fun VideoPlayerOverlay(
     var lastBoostReleaseMs by remember { mutableLongStateOf(0L) }
     var showSpeedMenu by remember { mutableStateOf(false) }
     var showQualityMenu by remember { mutableStateOf(false) }
-    var selectedSubtitleIdx by remember(videoKey) { mutableIntStateOf(0) }
+    var selectedSubtitleKey by remember(videoKey) { mutableStateOf<String?>(null) }
+    var subtitleDisabledByUser by remember(videoKey) { mutableStateOf(false) }
     var showSubtitleMenu by remember { mutableStateOf(false) }
-    var subtitleCues by remember(videoKey) { mutableStateOf<List<SubtitleCue>>(emptyList()) }
+    val loadedSubtitleCuesByKey = remember(videoKey) { mutableStateMapOf<String, List<SubtitleCue>>() }
+    var resolvedSubtitles by remember(videoKey) { mutableStateOf(videoSubtitles) }
+    var autoUpgradeFallbackUrl by remember(videoKey) { mutableStateOf<String?>(null) }
+    var didFallbackForMissingAudio by remember(videoKey) { mutableStateOf(false) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var currentPosMs by remember { mutableLongStateOf(0L) }
     var decodedVideoWidth by remember(videoKey) { mutableIntStateOf(0) }
@@ -247,38 +263,96 @@ fun VideoPlayerOverlay(
     var hudIcon by remember { mutableStateOf<ImageVector>(Icons.Rounded.BrightnessMedium) }
     var seekPreviewMs by remember { mutableStateOf<Long?>(null) }
 
-    val activeSubtitleTrack = if (selectedSubtitleIdx in videoSubtitles.indices) {
-        videoSubtitles[selectedSubtitleIdx]
-    } else {
-        null
+    LaunchedEffect(videoKey, videoSubtitles) {
+        resolvedSubtitles = resolveVerifiedSubtitleTracks(videoSubtitles, loadedSubtitleCuesByKey.toMap())
+        if (videoSubtitles.isEmpty()) return@LaunchedEffect
+
+        val missingTracks = videoSubtitles.filter { track ->
+            loadedSubtitleCuesByKey[canonicalSubtitleKey(track.url)].isNullOrEmpty()
+        }
+        if (missingTracks.isEmpty()) return@LaunchedEffect
+
+        val fetched = coroutineScope {
+            missingTracks.map { track ->
+                val key = canonicalSubtitleKey(track.url)
+                async {
+                    val cues = ExternalSubtitleLoader.loadFromUrl(okHttpClient, track.url)
+                    key to cues
+                }
+            }.awaitAll()
+        }
+        var updated = false
+        for ((key, cues) in fetched) {
+            if (cues.isNotEmpty()) {
+                loadedSubtitleCuesByKey[key] = cues
+                updated = true
+            }
+        }
+        if (updated) {
+            val verified = resolveVerifiedSubtitleTracks(videoSubtitles, loadedSubtitleCuesByKey.toMap())
+            resolvedSubtitles = verified
+            val rawSummary = videoSubtitles.joinToString { "${it.language}:${it.label}" }
+            val verifiedSummary = verified.joinToString {
+                val count = loadedSubtitleCuesByKey[canonicalSubtitleKey(it.url)]?.size ?: 0
+                "${it.language}:${it.label}($count)"
+            }
+            Log.d("FolioSubtitle", "video=$videoKey raw=[$rawSummary] verified=[$verifiedSummary]")
+        }
+    }
+
+    val activeSubtitleTrack = remember(resolvedSubtitles, selectedSubtitleKey, subtitleDisabledByUser) {
+        resolveActiveSubtitleTrack(
+            tracks = resolvedSubtitles,
+            selectedKey = selectedSubtitleKey,
+            disabledByUser = subtitleDisabledByUser,
+        )
     }
     val activeSubtitleUrl = activeSubtitleTrack?.url
+    val activeSubtitleCues = activeSubtitleUrl?.let { url ->
+        loadedSubtitleCuesByKey[canonicalSubtitleKey(url)]
+    }.orEmpty()
 
     LaunchedEffect(activeSubtitleUrl) {
-        subtitleCues = if (activeSubtitleUrl.isNullOrBlank()) {
-            emptyList()
-        } else {
-            ExternalSubtitleLoader.loadFromUrl(okHttpClient, activeSubtitleUrl)
+        val url = activeSubtitleUrl ?: return@LaunchedEffect
+        val key = canonicalSubtitleKey(url)
+        if (loadedSubtitleCuesByKey[key].isNullOrEmpty()) {
+            val cues = ExternalSubtitleLoader.loadFromUrl(okHttpClient, url)
+            if (cues.isNotEmpty()) {
+                loadedSubtitleCuesByKey[key] = cues
+                resolvedSubtitles = resolveVerifiedSubtitleTracks(videoSubtitles, loadedSubtitleCuesByKey.toMap())
+            }
         }
     }
 
     val exoPlayer = remember(videoKey) {
         val dsFactory = OkHttpDataSource.Factory(okHttpClient)
         val renderersFactory = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
         ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
+            .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
+                setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
+                volume = 1f
                 setMediaItem(MediaItem.fromUri(activeVideoUrl))
                 prepare()
                 playWhenReady = true
             }
     }
 
-    LaunchedEffect(effectiveQualities, videoKey) {
-        if (!userManuallySelectedQuality) {
-            val upgrade = selectAutoUpgradeQuality(effectiveQualities, currentPlayingUrl)
+    LaunchedEffect(exoPlayer, isMuted) {
+        exoPlayer.volume = if (isMuted) 0f else 1f
+    }
+
+    LaunchedEffect(effectiveQualities, videoKey, preferHighQuality) {
+        if (!userManuallySelectedQuality && !didFallbackForMissingAudio) {
+            val upgrade = selectAutoUpgradeQuality(effectiveQualities, currentPlayingUrl, preferHighQuality)
             if (upgrade != null && upgrade.url != currentPlayingUrl) {
+                autoUpgradeFallbackUrl = currentPlayingUrl.takeIf { it.isNotBlank() }
                 val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                 val wasPlaying = exoPlayer.playWhenReady || exoPlayer.isPlaying
                 currentPlayingUrl = upgrade.url
@@ -310,7 +384,12 @@ fun VideoPlayerOverlay(
     }
 
     DisposableEffect(activity) {
+        val previousVolumeControlStream = activity?.volumeControlStream
+        activity?.volumeControlStream = AudioManager.STREAM_MUSIC
         onDispose {
+            if (previousVolumeControlStream != null) {
+                activity.volumeControlStream = previousVolumeControlStream
+            }
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             activity?.window?.let { win ->
                 WindowCompat.getInsetsController(win, win.decorView)
@@ -342,6 +421,52 @@ fun VideoPlayerOverlay(
                 hasRenderedFirstFrame = true
                 isBuffering = false
             }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                val hasVideoTrack = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }
+                val hasSupportedAudio = tracks.groups.any {
+                    it.type == C.TRACK_TYPE_AUDIO && it.isSupported
+                }
+                if (hasVideoTrack && !hasSupportedAudio) {
+                    val audioSummary = tracks.groups
+                        .filter { it.type == C.TRACK_TYPE_AUDIO }
+                        .joinToString { grp ->
+                            val mime = if (grp.length > 0) grp.getTrackFormat(0).sampleMimeType else "unknown"
+                            "supported=${grp.isSupported}/mime=$mime"
+                        }
+                    Log.w(
+                        "FolioVideoAudio",
+                        "Missing supported audio track url=$currentPlayingUrl audioGroups=[$audioSummary] " +
+                            "volume=${exoPlayer.volume} audioSessionId=${exoPlayer.audioSessionId} " +
+                            "fallback=${autoUpgradeFallbackUrl != null}",
+                    )
+                    val fallbackUrl = autoUpgradeFallbackUrl
+                    if (!didFallbackForMissingAudio &&
+                        !fallbackUrl.isNullOrBlank() &&
+                        fallbackUrl != currentPlayingUrl
+                    ) {
+                        didFallbackForMissingAudio = true
+                        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        val wasPlaying = exoPlayer.playWhenReady || exoPlayer.isPlaying
+                        currentPlayingUrl = fallbackUrl
+                        exoPlayer.setMediaItem(MediaItem.fromUri(fallbackUrl))
+                        exoPlayer.prepare()
+                        if (pos > 0L) exoPlayer.seekTo(pos)
+                        exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
+                        exoPlayer.volume = if (isMuted) 0f else 1f
+                        exoPlayer.playWhenReady = wasPlaying
+                    }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                Log.e(
+                    "FolioVideoAudio",
+                    "Player error code=${error.errorCodeName} url=$currentPlayingUrl " +
+                        "volume=${exoPlayer.volume} audioSessionId=${exoPlayer.audioSessionId}",
+                    error,
+                )
+            }
         }
         exoPlayer.addListener(listener)
         videoPipBridge.setVideoSession(active = true, playing = true)
@@ -352,8 +477,8 @@ fun VideoPlayerOverlay(
         }
     }
 
-    LaunchedEffect(exoPlayer, subtitleCues.isNotEmpty()) {
-        val pollDelayMs = if (subtitleCues.isNotEmpty()) 150L else 400L
+    LaunchedEffect(exoPlayer, activeSubtitleCues.isNotEmpty()) {
+        val pollDelayMs = if (activeSubtitleCues.isNotEmpty()) 150L else 400L
         while (true) {
             currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             durationMs = exoPlayer.duration.coerceAtLeast(0L)
@@ -610,6 +735,7 @@ fun VideoPlayerOverlay(
                     } else {
                         AspectRatioFrameLayout.RESIZE_MODE_FIT
                     }
+                    view.subtitleView?.visibility = if (activeSubtitleTrack != null) View.GONE else View.VISIBLE
                 },
                 modifier = Modifier
                     .fillMaxSize()
@@ -744,11 +870,11 @@ fun VideoPlayerOverlay(
             }
         }
 
-        val activeCueText = remember(subtitleCues, currentPosMs, activeSubtitleTrack) {
+        val activeCueText = remember(activeSubtitleCues, currentPosMs, activeSubtitleTrack) {
             if (activeSubtitleTrack == null) {
                 null
             } else {
-                ExternalSubtitleLoader.activeSubtitleText(subtitleCues, currentPosMs)
+                ExternalSubtitleLoader.activeSubtitleText(activeSubtitleCues, currentPosMs)
             }
         }
         if (!activeCueText.isNullOrBlank() && transitionPhase == VideoTransitionPhase.OPEN) {
@@ -1016,7 +1142,7 @@ fun VideoPlayerOverlay(
                                 onClick = { showQualityMenu = true },
                             )
 
-                            if (videoSubtitles.isNotEmpty()) {
+                            if (resolvedSubtitles.isNotEmpty()) {
                                 val subLabel = activeSubtitleTrack?.label ?: "字幕关"
                                 VideoDeckTextPill(
                                     text = subLabel,
@@ -1114,6 +1240,7 @@ fun VideoPlayerOverlay(
                             exoPlayer.prepare()
                             exoPlayer.seekTo(pos)
                             exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
+                            exoPlayer.volume = if (isMuted) 0f else 1f
                             exoPlayer.playWhenReady = wasPlaying
                             hudIcon = Icons.Rounded.FastForward
                             hudLabel = "已切换至 ${opt.label}"
@@ -1124,8 +1251,11 @@ fun VideoPlayerOverlay(
             }
 
             if (showSubtitleMenu) {
-                val options = listOf("关闭字幕") + videoSubtitles.map { it.label }
-                val selectedIdx = if (selectedSubtitleIdx in videoSubtitles.indices) selectedSubtitleIdx + 1 else 0
+                val options = listOf("关闭字幕") + resolvedSubtitles.map { it.label }
+                val activeIdx = activeSubtitleTrack?.let { active ->
+                    resolvedSubtitles.indexOfFirst { canonicalSubtitleKey(it.url) == canonicalSubtitleKey(active.url) }
+                } ?: -1
+                val selectedIdx = if (activeIdx in resolvedSubtitles.indices) activeIdx + 1 else 0
                 DarkVideoOptionSheet(
                     title = "外挂字幕",
                     options = options,
@@ -1134,14 +1264,16 @@ fun VideoPlayerOverlay(
                         haptics.tick()
                         showSubtitleMenu = false
                         if (idx == 0) {
-                            selectedSubtitleIdx = -1
+                            subtitleDisabledByUser = true
+                            selectedSubtitleKey = null
                             hudIcon = Icons.Rounded.FastForward
                             hudLabel = "已关闭外挂字幕"
                         } else {
-                            val trackIdx = idx - 1
-                            selectedSubtitleIdx = trackIdx
+                            val track = resolvedSubtitles[idx - 1]
+                            subtitleDisabledByUser = false
+                            selectedSubtitleKey = canonicalSubtitleKey(track.url)
                             hudIcon = Icons.Rounded.FastForward
-                            hudLabel = "已开启 ${videoSubtitles[trackIdx].label}"
+                            hudLabel = "已开启 ${track.label}"
                         }
                     },
                     onDismiss = { showSubtitleMenu = false },
@@ -1444,10 +1576,92 @@ internal fun resolveMatchedQualityIndex(
     return -1
 }
 
+internal fun canonicalSubtitleKey(url: String): String =
+    url.substringBefore('?').lowercase()
+
+internal fun resolveVerifiedSubtitleTracks(
+    tracks: List<VideoSubtitleTrack>,
+    cuesByKey: Map<String, List<SubtitleCue>>,
+): List<VideoSubtitleTrack> {
+    if (tracks.isEmpty()) return emptyList()
+    val relabeled = tracks.map { track ->
+        val cues = cuesByKey[canonicalSubtitleKey(track.url)].orEmpty()
+        if (cues.isEmpty()) {
+            track
+        } else {
+            val (detectedLang, detectedLabel) = ExternalSubtitleLoader.detectSubtitleLanguage(
+                cues = cues,
+                fallbackLanguage = track.language,
+                fallbackLabel = track.label,
+            )
+            track.copy(language = detectedLang, label = detectedLabel)
+        }
+    }
+    val sorted = relabeled.sortedBy {
+        when {
+            it.language == "zh" || it.language == "zh-hant" -> 0
+            it.language.startsWith("zh-") || it.language == "bilingual" -> 1
+            else -> 2
+        }
+    }
+    val labelCounts = hashMapOf<String, Int>()
+    return sorted.map { track ->
+        val count = (labelCounts[track.label] ?: 0) + 1
+        labelCounts[track.label] = count
+        if (count == 1) track else track.copy(label = "${track.label} ($count)")
+    }
+}
+
+internal fun resolveActiveSubtitleTrack(
+    tracks: List<VideoSubtitleTrack>,
+    selectedKey: String?,
+    disabledByUser: Boolean,
+): VideoSubtitleTrack? {
+    if (disabledByUser || tracks.isEmpty()) return null
+    if (!selectedKey.isNullOrBlank()) {
+        tracks.firstOrNull { canonicalSubtitleKey(it.url) == selectedKey }?.let { return it }
+    }
+    return tracks.first()
+}
+
+internal fun selectPreferredInitialQualityUrl(
+    qualities: List<VideoQualityOption>,
+    fallbackUrl: String,
+    preferHighQuality: Boolean,
+): String {
+    if (qualities.isEmpty()) return fallbackUrl
+    val preferred = if (preferHighQuality) {
+        fallbackUrl.ifBlank { qualities.firstOrNull()?.url.orEmpty() }
+    } else {
+        selectStandardQuality(qualities)?.url ?: fallbackUrl.ifBlank { qualities.last().url }
+    }
+    return preferred
+}
+
+internal fun selectStandardQuality(qualities: List<VideoQualityOption>): VideoQualityOption? {
+    val nonHevc = qualities.filterNot { it.label.contains("HEVC", ignoreCase = true) }
+        .ifEmpty { qualities }
+    if (nonHevc.isEmpty()) return null
+    val exactStandard = nonHevc.firstOrNull { opt ->
+        val l = opt.label.lowercase()
+        l.contains("480") || l.contains("540") || l.contains("标清") || l.contains("流畅")
+    }
+    return exactStandard ?: nonHevc.minByOrNull { inferQualityRankFromUrlOrLabel(it.label, it.url).takeIf { r -> r > 0 } ?: Int.MAX_VALUE }
+}
+
 internal fun selectAutoUpgradeQuality(
     qualities: List<VideoQualityOption>,
     currentUrl: String,
+    preferHighQuality: Boolean = true,
 ): VideoQualityOption? {
+    if (!preferHighQuality) {
+        val standard = selectStandardQuality(qualities) ?: return null
+        if (currentUrl.isBlank()) return standard
+        if (standard.url == currentUrl) return null
+        val standardRank = inferQualityRankFromUrlOrLabel(standard.label, standard.url)
+        val currentRank = inferQualityRankFromUrlOrLabel("", currentUrl)
+        return if (currentRank == 0 || standardRank < currentRank) standard else null
+    }
     val best = qualities.firstOrNull { !it.label.contains("HEVC", ignoreCase = true) }
         ?: qualities.firstOrNull()
         ?: return null

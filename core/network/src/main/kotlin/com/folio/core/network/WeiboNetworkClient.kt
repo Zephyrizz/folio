@@ -55,17 +55,24 @@ class NetworkConnectivityMonitor(context: Context) {
     private val _isOnline = MutableStateFlow(checkCurrentOnline())
     val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
 
+    private val _isOnWifi = MutableStateFlow(checkCurrentWifi())
+    val isOnWifi: StateFlow<Boolean> = _isOnWifi.asStateFlow()
+
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             _isOnline.value = checkCurrentOnline()
+            _isOnWifi.value = checkCurrentWifi()
         }
 
         override fun onLost(network: Network) {
             _isOnline.value = checkCurrentOnline()
+            _isOnWifi.value = checkCurrentWifi()
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
             _isOnline.value = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            _isOnWifi.value = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
         }
     }
 
@@ -79,11 +86,26 @@ class NetworkConnectivityMonitor(context: Context) {
         return current
     }
 
+    fun isCurrentlyOnWifi(): Boolean {
+        val current = checkCurrentWifi()
+        _isOnWifi.value = current
+        return current
+    }
+
     private fun checkCurrentOnline(): Boolean {
         return runCatching {
             val active = connectivityManager.activeNetwork ?: return false
             val caps = connectivityManager.getNetworkCapabilities(active) ?: return false
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(true)
+    }
+
+    private fun checkCurrentWifi(): Boolean {
+        return runCatching {
+            val active = connectivityManager.activeNetwork ?: return false
+            val caps = connectivityManager.getNetworkCapabilities(active) ?: return false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
         }.getOrDefault(true)
     }
 }
@@ -470,8 +492,10 @@ class WeiboNetworkClient(
         sortMode: CommentSortMode = CommentSortMode.HOT,
         maxId: String? = null,
         maxIdType: Int = 0,
+        anchorId: String? = null,
     ): NetworkResult<WeiboCommentPage> {
         val flow = if (sortMode == CommentSortMode.HOT) 0 else 1
+        val effectiveAnchor = if (maxId == null) anchorId?.takeIf { it.isNotBlank() } else null
         val ajaxRes = executeGuarded(
             call = {
                 webAjaxApi.getComments(
@@ -480,6 +504,7 @@ class WeiboNetworkClient(
                     maxIdType = maxIdType,
                     flow = flow,
                     uid = statusUid,
+                    anchorId = effectiveAnchor,
                     isReload = if (maxId == null) 1 else 0,
                 )
             },
@@ -512,14 +537,18 @@ class WeiboNetworkClient(
         statusUid: String? = null,
         maxId: String? = null,
         maxIdType: Int = 0,
+        anchorId: String? = null,
     ): NetworkResult<WeiboCommentPage> {
+        val effectiveAnchor = if (maxId == null) anchorId?.takeIf { it.isNotBlank() } else null
+        val effectiveMaxId = if (maxId == null && effectiveAnchor != null) "0" else maxId
         val ajaxRes = executeGuarded(
             call = {
                 webAjaxApi.getSubComments(
                     commentId = commentId,
                     statusUid = statusUid,
-                    maxId = maxId,
+                    maxId = effectiveMaxId,
                     maxIdType = maxIdType,
+                    anchorId = effectiveAnchor,
                     isReload = if (maxId == null) 1 else 0,
                 )
             },
@@ -1911,6 +1940,7 @@ class WeiboNetworkClient(
     suspend fun fetchMessageNotices(
         category: MessageCategory,
         page: Int = 1,
+        maxId: String? = null,
     ): NetworkResult<MessageNoticePage> {
         if (category == MessageCategory.NEW_FOLLOWERS) {
             val uid = sessionStore.snapshot.value.uid.orEmpty()
@@ -1930,6 +1960,63 @@ class WeiboNetworkClient(
             )
         }
 
+        val cursor = if (page > 1) maxId?.takeIf { it.isNotBlank() && it != "0" } else null
+
+        fun parseAndLog(root: JsonObject): MessageNoticePage {
+            val parsed = WeiboJsonParser.parseMessageNotices(root, category, page)
+            Log.d(
+                "FolioNotice",
+                "cat=${category.name} page=$page items=${parsed.items.size} " +
+                    "hasAnchor=${parsed.items.count { it.anchorCommentId != null }} " +
+                    "hasRoot=${parsed.items.count { it.anchorRootCommentId != null }} " +
+                    "topKeys=${root.keys}",
+            )
+            return parsed
+        }
+
+        val preferWebAjax = sessionStore.snapshot.value.hasWeiboComSub
+        if (preferWebAjax) {
+            val modernWebCall: suspend () -> Response<ResponseBody> = when (category) {
+                MessageCategory.LIKES -> ({ webAjaxApi.getMessageAttitudes(maxId = cursor) })
+                MessageCategory.RECEIVED_COMMENT -> ({ webAjaxApi.getMessageComments(maxId = cursor) })
+                MessageCategory.SENT_COMMENT -> ({ webAjaxApi.getMessageMyComments(maxId = cursor) })
+                MessageCategory.AT_COMMENT -> ({ webAjaxApi.getAtComments(page = page) })
+                MessageCategory.AT_STATUS -> ({ webAjaxApi.getAtStatuses(page = page) })
+                MessageCategory.NEW_FOLLOWERS -> ({ webAjaxApi.getAllGroups() })
+            }
+            val modernRes = executeGuarded(
+                call = modernWebCall,
+                parser = { root, _ -> parseAndLog(root) },
+            )
+            if (modernRes is NetworkResult.Success && (modernRes.data.items.isNotEmpty() || page > 1)) {
+                return modernRes
+            }
+            if (modernRes is NetworkResult.Failure &&
+                modernRes.error.category == WeiboErrorCategory.SESSION_EXPIRED
+            ) {
+                return modernRes
+            }
+
+            if (category == MessageCategory.LIKES ||
+                category == MessageCategory.RECEIVED_COMMENT ||
+                category == MessageCategory.SENT_COMMENT
+            ) {
+                val legacyAjaxCall: suspend () -> Response<ResponseBody> = when (category) {
+                    MessageCategory.LIKES -> ({ webAjaxApi.getAttitudesToMe(page = page) })
+                    MessageCategory.RECEIVED_COMMENT -> ({ webAjaxApi.getCommentsToMe(page = page) })
+                    MessageCategory.SENT_COMMENT -> ({ webAjaxApi.getCommentsByMe(page = page) })
+                    else -> ({ webAjaxApi.getAllGroups() })
+                }
+                val legacyAjaxRes = executeGuarded(
+                    call = legacyAjaxCall,
+                    parser = { root, _ -> parseAndLog(root) },
+                )
+                if (legacyAjaxRes is NetworkResult.Success && legacyAjaxRes.data.items.isNotEmpty()) {
+                    return legacyAjaxRes
+                }
+            }
+        }
+
         val mobileCall: suspend () -> Response<ResponseBody> = when (category) {
             MessageCategory.AT_STATUS -> ({ mobileApi.getMentionsAt(page = page) })
             MessageCategory.AT_COMMENT -> ({ mobileApi.getMentionsCmt(page = page) })
@@ -1941,29 +2028,32 @@ class WeiboNetworkClient(
 
         val mobileRes = executeGuarded(
             call = mobileCall,
-            parser = { root, _ -> WeiboJsonParser.parseMessageNotices(root, category, page) },
+            parser = { root, _ -> parseAndLog(root) },
         )
         if (mobileRes is NetworkResult.Success && (mobileRes.data.items.isNotEmpty() || page > 1)) {
             return mobileRes
         }
 
-        val ajaxCall: suspend () -> Response<ResponseBody> = when (category) {
-            MessageCategory.AT_STATUS -> ({ webAjaxApi.getAtStatuses(page = page) })
-            MessageCategory.AT_COMMENT -> ({ webAjaxApi.getAtComments(page = page) })
-            MessageCategory.RECEIVED_COMMENT -> ({ webAjaxApi.getCommentsToMe(page = page) })
-            MessageCategory.SENT_COMMENT -> ({ webAjaxApi.getCommentsByMe(page = page) })
-            MessageCategory.LIKES -> ({ webAjaxApi.getAttitudesToMe(page = page) })
-            MessageCategory.NEW_FOLLOWERS -> ({ webAjaxApi.getAllGroups() })
+        if (!preferWebAjax) {
+            val ajaxCall: suspend () -> Response<ResponseBody> = when (category) {
+                MessageCategory.AT_STATUS -> ({ webAjaxApi.getAtStatuses(page = page) })
+                MessageCategory.AT_COMMENT -> ({ webAjaxApi.getAtComments(page = page) })
+                MessageCategory.RECEIVED_COMMENT -> ({ webAjaxApi.getCommentsToMe(page = page) })
+                MessageCategory.SENT_COMMENT -> ({ webAjaxApi.getCommentsByMe(page = page) })
+                MessageCategory.LIKES -> ({ webAjaxApi.getAttitudesToMe(page = page) })
+                MessageCategory.NEW_FOLLOWERS -> ({ webAjaxApi.getAllGroups() })
+            }
+            val ajaxRes = executeGuarded(
+                call = ajaxCall,
+                parser = { root, _ -> parseAndLog(root) },
+            )
+            return when {
+                ajaxRes is NetworkResult.Success && ajaxRes.data.items.isNotEmpty() -> ajaxRes
+                mobileRes is NetworkResult.Success -> mobileRes
+                else -> ajaxRes
+            }
         }
-        val ajaxRes = executeGuarded(
-            call = ajaxCall,
-            parser = { root, _ -> WeiboJsonParser.parseMessageNotices(root, category, page) },
-        )
-        return when {
-            ajaxRes is NetworkResult.Success && ajaxRes.data.items.isNotEmpty() -> ajaxRes
-            mobileRes is NetworkResult.Success -> mobileRes
-            else -> ajaxRes
-        }
+        return mobileRes
     }
 
     suspend fun fetchUserProfileDetail(

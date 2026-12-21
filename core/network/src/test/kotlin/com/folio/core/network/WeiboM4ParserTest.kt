@@ -371,4 +371,263 @@ class WeiboM4ParserTest {
         assertEquals("zh", bundle.subtitles[0].language)
         assertEquals("英文字幕", bundle.subtitles[1].label)
     }
+
+    @Test
+    fun `classifySubtitleTrack distinguishes bilingual, non-Chinese languages, and ignores cn domain`() {
+        assertEquals("zh-en" to "中英双语", WeiboJsonParser.classifySubtitleTrack("zh_en_subtitle", "", "https://f.video.weibocdn.cn/a.vtt"))
+        assertEquals("zh-en" to "中英双语", WeiboJsonParser.classifySubtitleTrack("中英双语", "", "https://f.video.weibocdn.cn/b.srt"))
+        assertEquals("zh-ja" to "中日双语", WeiboJsonParser.classifySubtitleTrack("中日双语", "", "https://f.video.weibocdn.cn/c.srt"))
+        assertEquals("ja" to "日文字幕", WeiboJsonParser.classifySubtitleTrack("ja_media_subtitle", "", "https://f.video.weibocdn.cn/d.srt"))
+        assertEquals("ja" to "日文字幕", WeiboJsonParser.classifySubtitleTrack("日语", "", "https://f.video.weibocdn.cn/e.srt"))
+        assertEquals("ko" to "韩文字幕", WeiboJsonParser.classifySubtitleTrack("ko_subtitle", "", "https://f.video.weibocdn.cn/f.srt"))
+        assertEquals("en" to "英文字幕", WeiboJsonParser.classifySubtitleTrack("英语", "", "https://f.video.weibocdn.cn/g.srt"))
+        assertEquals("fr" to "法文字幕", WeiboJsonParser.classifySubtitleTrack("French", "", "https://f.video.weibocdn.cn/h.srt"))
+        // Must NOT misclassify as Chinese just because URL host ends in .cn
+        assertEquals("en" to "英文字幕", WeiboJsonParser.classifySubtitleTrack("subtitle", "", "https://f.video.weibocdn.cn/track_en.vtt"))
+        assertEquals("" to "外挂字幕", WeiboJsonParser.classifySubtitleTrack("media_subtitle", "", "https://f.video.weibocdn.cn/unknown.vtt"))
+    }
+
+    @Test
+    fun `parseVideoComponentPlayInfo parses subtitle_list metadata, deduplicates signed URLs, and disambiguates duplicate labels`() {
+        val raw = """
+            {
+              "ok": 1,
+              "data": {
+                "Component_Play_Playinfo": {
+                  "object_id": "1034:999888777",
+                  "subtitle_list": [
+                    {
+                      "url": "https://f.video.weibocdn.cn/sub_zh.vtt?Expires=100&ssig=aaa",
+                      "language_desc": "简体中文"
+                    },
+                    {
+                      "url": "https://f.video.weibocdn.cn/sub_zh.vtt?Expires=200&ssig=bbb",
+                      "lan_doc": "中文字幕"
+                    },
+                    {
+                      "url": "https://f.video.weibocdn.cn/sub_zh_2.vtt?Expires=200&ssig=ccc",
+                      "display_name": "中文"
+                    },
+                    {
+                      "url": "https://f.video.weibocdn.cn/sub_bilingual.srt",
+                      "title": "中英双语"
+                    },
+                    {
+                      "url": "https://f.video.weibocdn.cn/sub_ja.srt",
+                      "language": "ja",
+                      "name": "日语"
+                    }
+                  ],
+                  "playback_list": [
+                    {
+                      "meta": { "label": "mp4_720p", "quality_index": 720 },
+                      "play_info": { "url": "https://f.video.weibocdn.com/720p.mp4", "mime": "video/mp4", "protocol": "general" }
+                    },
+                    {
+                      "meta": { "label": "mp4_1080p", "quality_index": 1080 },
+                      "play_info": { "url": "https://f.video.weibocdn.com/1080p_video_only.mp4", "mime": "video/mp4", "protocol": "dash" }
+                    },
+                    {
+                      "meta": { "label": "mp4_4k_dash", "quality_index": 2160 },
+                      "play_info": { "url": "https://f.video.weibocdn.com/4k_video_only.m4s", "mime": "video/mp4", "protocol": "dash" }
+                    },
+                    {
+                      "meta": { "label": "mp4_1080p_mpd", "quality_index": 1080 },
+                      "play_info": { "url": "https://f.video.weibocdn.com/1080p.mpd", "mime": "application/dash+xml", "protocol": "dash" }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val bundle = WeiboJsonParser.parseVideoComponentPlayInfo(json.parseToJsonElement(raw) as JsonObject)
+        // Video-only DASH .mp4/.m4s segments must be filtered out; muxed 720P stays
+        assertEquals(listOf("720P"), bundle.qualities.map { it.label })
+        // Subtitles: 2 distinct zh (deduped signed URL, disambiguated label), 1 zh-en, 1 ja
+        assertEquals(4, bundle.subtitles.size)
+        assertEquals(listOf("中文字幕", "中文字幕 (2)", "中英双语", "日文字幕"), bundle.subtitles.map { it.label })
+        assertEquals(listOf("zh", "zh", "zh-en", "ja"), bundle.subtitles.map { it.language })
+    }
+
+    @Test
+    fun `parseMessageNotices parses mixed status likes, top-level comment likes, and sub-comment likes`() {
+        val raw = """
+            {
+              "ok": 1,
+              "data": {
+                "max_id_str": "500999",
+                "attitudes": [
+                  {
+                    "idstr": "9001",
+                    "created_at": "Mon Dec 21 10:00:00 +0800 2026",
+                    "text": "",
+                    "user": { "idstr": "101", "screen_name": "点赞人A" },
+                    "status": {
+                      "mid": "5100",
+                      "text": "我的原微博正文",
+                      "user": { "idstr": "200", "screen_name": "我" }
+                    }
+                  },
+                  {
+                    "idstr": "9002",
+                    "created_at": "Mon Dec 21 10:01:00 +0800 2026",
+                    "text": "赞",
+                    "user": { "idstr": "102", "screen_name": "点赞人B" },
+                    "comment": {
+                      "idstr": "6001",
+                      "rootidstr": "6001",
+                      "text": "我的一级评论",
+                      "user": { "idstr": "200", "screen_name": "我" },
+                      "status": {
+                        "mid": "5200",
+                        "text": "别人的原微博",
+                        "user": { "idstr": "300", "screen_name": "博主C" }
+                      }
+                    }
+                  },
+                  {
+                    "idstr": "9003",
+                    "created_at": "Mon Dec 21 10:02:00 +0800 2026",
+                    "text": "",
+                    "user": { "idstr": "103", "screen_name": "点赞人C" },
+                    "comment": {
+                      "idstr": "6002",
+                      "rootidstr": "6001",
+                      "text": "我的楼中楼回复",
+                      "user": { "idstr": "200", "screen_name": "我" },
+                      "status": {
+                        "mid": "5200",
+                        "text": "别人的原微博",
+                        "user": { "idstr": "300", "screen_name": "博主C" }
+                      }
+                    }
+                  },
+                  {
+                    "idstr": "9004",
+                    "created_at": "Mon Dec 21 10:03:00 +0800 2026",
+                    "text": "",
+                    "object_type": "comment",
+                    "user": { "idstr": "104", "screen_name": "点赞人D" },
+                    "status": {
+                      "idstr": "6010",
+                      "rootidstr": "6010",
+                      "text": "被赞的多态评论字段",
+                      "user": { "idstr": "200", "screen_name": "我" },
+                      "status": {
+                        "mid": "5300",
+                        "text": "多态原微博正文",
+                        "user": { "idstr": "301", "screen_name": "博主D" }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val page = WeiboJsonParser.parseMessageNotices(
+            root = json.parseToJsonElement(raw) as JsonObject,
+            category = MessageCategory.LIKES,
+            page = 1,
+        )
+        assertEquals("500999", page.nextMaxId)
+        assertTrue(page.hasMore)
+        assertEquals(4, page.items.size)
+
+        // 1. Status like
+        val statusLike = page.items[0]
+        assertEquals("赞了这条微博", statusLike.textPlain)
+        assertEquals("5100", statusLike.targetMid)
+        assertNull(statusLike.anchorCommentId)
+        assertNull(statusLike.anchorRootCommentId)
+
+        // 2. Top-level comment like
+        val topCmtLike = page.items[1]
+        assertEquals("赞了你的评论", topCmtLike.textPlain)
+        assertTrue(topCmtLike.replySnippet.contains("我的一级评论"))
+        assertEquals("6001", topCmtLike.anchorCommentId)
+        assertNull(topCmtLike.anchorRootCommentId)
+        assertEquals("5200", topCmtLike.targetMid)
+        assertNotNull(topCmtLike.targetStatus)
+
+        // 3. Floor-in-floor sub-comment like
+        val subCmtLike = page.items[2]
+        assertEquals("赞了你的评论", subCmtLike.textPlain)
+        assertEquals("6002", subCmtLike.anchorCommentId)
+        assertEquals("6001", subCmtLike.anchorRootCommentId)
+        assertEquals("5200", subCmtLike.targetMid)
+        assertNotNull(subCmtLike.targetStatus)
+
+        // 4. Polymorphic comment placed under `status`
+        val polyCmtLike = page.items[3]
+        assertEquals("赞了你的评论", polyCmtLike.textPlain)
+        assertEquals("6010", polyCmtLike.anchorCommentId)
+        assertNull(polyCmtLike.anchorRootCommentId)
+        assertEquals("5300", polyCmtLike.targetMid)
+        assertNotNull(polyCmtLike.targetStatus)
+    }
+
+    @Test
+    fun `parseMessageNotices extracts root comment id and seed for floor-in-floor comment notifications`() {
+        val raw = """
+            {
+              "ok": 1,
+              "data": {
+                "max_id": 0,
+                "comments": [
+                  {
+                    "idstr": "7001",
+                    "rootidstr": "7001",
+                    "created_at": "Mon Dec 21 10:05:00 +0800 2026",
+                    "text": "一级评论正文",
+                    "user": { "idstr": "401", "screen_name": "网友A" },
+                    "status": {
+                      "mid": "5400",
+                      "text": "原微博内容",
+                      "user": { "idstr": "200", "screen_name": "我" }
+                    }
+                  },
+                  {
+                    "idstr": "7002",
+                    "rootidstr": "7001",
+                    "created_at": "Mon Dec 21 10:06:00 +0800 2026",
+                    "text": "楼中楼回复正文",
+                    "user": { "idstr": "402", "screen_name": "网友B" },
+                    "reply_comment": {
+                      "idstr": "7001",
+                      "text": "一级评论正文",
+                      "user": { "idstr": "401", "screen_name": "网友A" }
+                    },
+                    "status": {
+                      "mid": "5400",
+                      "text": "原微博内容",
+                      "user": { "idstr": "200", "screen_name": "我" }
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val page = WeiboJsonParser.parseMessageNotices(
+            root = json.parseToJsonElement(raw) as JsonObject,
+            category = MessageCategory.RECEIVED_COMMENT,
+            page = 1,
+        )
+        assertNull(page.nextMaxId)
+        assertEquals(false, page.hasMore)
+        assertEquals(2, page.items.size)
+
+        val topComment = page.items[0]
+        assertEquals("7001", topComment.anchorCommentId)
+        assertNull(topComment.anchorRootCommentId)
+        assertNull(topComment.anchorRootComment)
+
+        val subComment = page.items[1]
+        assertEquals("7002", subComment.anchorCommentId)
+        assertEquals("7001", subComment.anchorRootCommentId)
+        assertNotNull(subComment.anchorRootComment)
+        assertEquals("7001", subComment.anchorRootComment?.id)
+    }
 }

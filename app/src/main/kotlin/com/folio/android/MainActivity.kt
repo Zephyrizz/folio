@@ -417,7 +417,16 @@ class MainActivity : ComponentActivity() {
                                 is NetworkResult.Failure -> {
                                     val fallback = WeiboDeepLinkParser.ensureHttpsIfSupported(rawUrl)
                                     if (fallback != null) {
-                                        pushOverlay(DiscoveryOverlayRoute.InAppBrowser(nextOverlayId(), fallback))
+                                        if (prefs.openLinksInExternalBrowser) {
+                                            val opened = runCatching {
+                                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fallback)))
+                                            }.isSuccess
+                                            if (!opened) {
+                                                pushOverlay(DiscoveryOverlayRoute.InAppBrowser(nextOverlayId(), fallback))
+                                            }
+                                        } else {
+                                            pushOverlay(DiscoveryOverlayRoute.InAppBrowser(nextOverlayId(), fallback))
+                                        }
                                     } else {
                                         timelineViewModel.notifyMessage(res.error.message)
                                     }
@@ -453,9 +462,18 @@ class MainActivity : ComponentActivity() {
                     is FolioDeepLink.WebLoginQrConfirm -> pushOverlay(
                         DiscoveryOverlayRoute.InAppBrowser(nextOverlayId(), parsed.url),
                     )
-                    is FolioDeepLink.InAppBrowser -> pushOverlay(
-                        DiscoveryOverlayRoute.InAppBrowser(nextOverlayId(), parsed.url),
-                    )
+                    is FolioDeepLink.InAppBrowser -> {
+                        if (prefs.openLinksInExternalBrowser) {
+                            val opened = runCatching {
+                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(parsed.url)))
+                            }.isSuccess
+                            if (!opened) {
+                                pushOverlay(DiscoveryOverlayRoute.InAppBrowser(nextOverlayId(), parsed.url))
+                            }
+                        } else {
+                            pushOverlay(DiscoveryOverlayRoute.InAppBrowser(nextOverlayId(), parsed.url))
+                        }
+                    }
                     is FolioDeepLink.Unsupported -> timelineViewModel.notifyMessage("暂不支持该链接格式")
                 }
             }
@@ -514,6 +532,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val isOnWifi by appContainer.connectivityMonitor.isOnWifi.collectAsStateWithLifecycle()
+            val effectiveImageTier = prefs.galleryImageQuality.resolveTier(isOnWifi)
+            val preferHighVideoQuality = prefs.videoQualityPreference.preferHighQuality(isOnWifi)
             val accentStyle = when (prefs.accentPreset) {
                 AccentPreset.CLASSIC_GALLERY -> FolioAccentStyle.CLASSIC_GALLERY
                 AccentPreset.APPLE_BLUE -> FolioAccentStyle.APPLE_BLUE
@@ -528,6 +549,10 @@ class MainActivity : ComponentActivity() {
                 avatarCornerPercent = prefs.avatarShapeMode.cornerPercent,
                 gridImageCornerDp = prefs.imageCornerMode.gridDp.dp,
                 singleImageCornerDp = prefs.imageCornerMode.singleDp.dp,
+                showStatusDividers = prefs.showStatusDividers,
+                imageQualityTier = effectiveImageTier,
+                longPressLikeEnabled = prefs.longPressLikeEnabled,
+                showAuthorBadgeInComments = prefs.showAuthorBadgeInComments,
             )
 
             FolioTheme(
@@ -536,6 +561,8 @@ class MainActivity : ComponentActivity() {
                 accentStyle = accentStyle,
                 statusFontSizeSp = prefs.statusFontSizeSp,
                 readingStyle = readingStyle,
+                hapticsEnabled = prefs.hapticsEnabled,
+                onShowHint = timelineViewModel::notifyMessage,
             ) {
                 val mediaTransitionRegistry = remember { MediaTransitionRegistry() }
                 CompositionLocalProvider(LocalMediaTransitionRegistry provides mediaTransitionRegistry) {
@@ -555,6 +582,7 @@ class MainActivity : ComponentActivity() {
                             },
                             title = timelineState.activeVideoTitle,
                             skipOpenTransition = timelineState.activeVideoSkipOpenTransition,
+                            preferHighQuality = preferHighVideoQuality,
                             okHttpClient = appContainer.networkClient.imageOkHttpClient,
                             videoPipBridge = appContainer.videoPipBridge,
                             onDismiss = timelineViewModel::closeVideo,
@@ -1197,7 +1225,8 @@ class MainActivity : ComponentActivity() {
                                                 MediaGalleryOverlay(
                                                     items = items,
                                                     initialIndex = idx,
-                                                    imageQualityTier = prefs.galleryImageQuality.tier,
+                                                    imageQualityTier = effectiveImageTier,
+                                                    saveOriginalByDefault = prefs.saveOriginalImageByDefault,
                                                     okHttpClient = appContainer.networkClient.imageOkHttpClient,
                                                     onOpenVideo = { video -> timelineViewModel.openVideo(video, skipOpenTransition = true) },
                                                     onDismiss = dismiss,
@@ -1340,6 +1369,54 @@ class MainActivity : ComponentActivity() {
                                     scope.launch { appContainer.preferencesRepository.setImageCornerMode(mode) }
                                 },
                                 onGalleryImageQualityChange = timelineViewModel::setGalleryImageQuality,
+                                onSaveOriginalImageChange = { enabled ->
+                                    scope.launch { appContainer.preferencesRepository.setSaveOriginalImageByDefault(enabled) }
+                                },
+                                onVideoQualityPrefChange = { pref ->
+                                    scope.launch { appContainer.preferencesRepository.setVideoQualityPreference(pref) }
+                                },
+                                onDefaultCommentSortChange = { pref ->
+                                    scope.launch { appContainer.preferencesRepository.setDefaultCommentSort(pref) }
+                                },
+                                onShowAuthorBadgeInCommentsChange = { enabled ->
+                                    scope.launch { appContainer.preferencesRepository.setShowAuthorBadgeInComments(enabled) }
+                                },
+                                onOpenLinksExternalChange = { enabled ->
+                                    scope.launch { appContainer.preferencesRepository.setOpenLinksInExternalBrowser(enabled) }
+                                },
+                                onShowStatusDividersChange = { enabled ->
+                                    scope.launch { appContainer.preferencesRepository.setShowStatusDividers(enabled) }
+                                },
+                                onHideHotTabChange = { enabled ->
+                                    scope.launch { appContainer.preferencesRepository.setHideHotTab(enabled) }
+                                },
+                                onHapticsEnabledChange = { enabled ->
+                                    scope.launch { appContainer.preferencesRepository.setHapticsEnabled(enabled) }
+                                },
+                                onHomeSwipeModeChange = { mode ->
+                                    scope.launch { appContainer.preferencesRepository.setHomeSwipeMode(mode) }
+                                },
+                                onDoubleTapTopBarRefreshChange = { enabled ->
+                                    scope.launch { appContainer.preferencesRepository.setDoubleTapTopBarRefresh(enabled) }
+                                },
+                                onAutoRefreshOnLaunchChange = { enabled ->
+                                    scope.launch { appContainer.preferencesRepository.setAutoRefreshOnLaunch(enabled) }
+                                },
+                                onAutoRefreshOnGroupSwitchChange = { enabled ->
+                                    scope.launch { appContainer.preferencesRepository.setAutoRefreshOnGroupSwitch(enabled) }
+                                },
+                                onRefreshKeepPositionChange = { enabled ->
+                                    scope.launch { appContainer.preferencesRepository.setRefreshKeepPosition(enabled) }
+                                },
+                                onLongPressLikeChange = { enabled ->
+                                    scope.launch { appContainer.preferencesRepository.setLongPressLikeEnabled(enabled) }
+                                },
+                                onUnreadBadgeStyleChange = { style ->
+                                    scope.launch { appContainer.preferencesRepository.setUnreadBadgeStyle(style) }
+                                },
+                                onUnreadBadgeCategoriesChange = { cats ->
+                                    scope.launch { appContainer.preferencesRepository.setUnreadBadgeCategories(cats) }
+                                },
                                 onShowHotSearchChange = { enabled ->
                                     scope.launch { appContainer.preferencesRepository.setShowHotSearchInSearch(enabled) }
                                 },
@@ -1405,6 +1482,20 @@ class MainActivity : ComponentActivity() {
                                             .toSet()
                                     }
                                     CacheStorageManager.clearCache(applicationContext, activePaths)
+                                },
+                                onCacheSizeLimitChange = { limit ->
+                                    appContainer.preferencesRepository.setCacheSizeLimit(limit)
+                                    val activePaths = withContext(Dispatchers.IO) {
+                                        appContainer.database.draftDao().getAll()
+                                            .flatMap { ComposerLogic.parseMediaItems(it.mediaUrisJson) }
+                                            .map { it.localPath }
+                                            .toSet()
+                                    }
+                                    CacheStorageManager.runAutoMaintenance(
+                                        context = applicationContext,
+                                        limit = limit,
+                                        activeDraftMediaPaths = activePaths,
+                                    )
                                 },
                                 onRequestExportBackup = { passphrase ->
                                     scope.launch {
@@ -1610,7 +1701,8 @@ class MainActivity : ComponentActivity() {
                             MediaGalleryOverlay(
                                 items = timelineState.galleryItems,
                                 initialIndex = timelineState.galleryInitialIndex,
-                                imageQualityTier = prefs.galleryImageQuality.tier,
+                                imageQualityTier = effectiveImageTier,
+                                saveOriginalByDefault = prefs.saveOriginalImageByDefault,
                                 okHttpClient = appContainer.networkClient.imageOkHttpClient,
                                 onOpenVideo = { video -> timelineViewModel.openVideo(video, skipOpenTransition = true) },
                                 onResolveStatusCaption = { mid ->
@@ -1669,6 +1761,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 title = timelineState.activeVideoTitle,
                                 skipOpenTransition = timelineState.activeVideoSkipOpenTransition,
+                                preferHighQuality = preferHighVideoQuality,
                                 okHttpClient = appContainer.networkClient.imageOkHttpClient,
                                 videoPipBridge = appContainer.videoPipBridge,
                                 onDismiss = timelineViewModel::closeVideo,

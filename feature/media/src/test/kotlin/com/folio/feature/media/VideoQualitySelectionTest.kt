@@ -49,4 +49,21 @@ class VideoQualitySelectionTest {
 
         assertNull(selectAutoUpgradeQuality(qualities, current1080))
     }
+
+    @Test
+    fun `selectAutoUpgradeQuality picks standard stream when preferHighQuality is false`() {
+        val url1080 = "https://f.video.weibocdn.com/o0/1080.mp4?label=mp4_1080p"
+        val url720 = "https://f.video.weibocdn.com/o0/720.mp4?label=mp4_720p"
+        val url480 = "https://f.video.weibocdn.com/o0/480.mp4?label=mp4_hd"
+        val qualities = listOf(
+            VideoQualityOption("1080P", url1080),
+            VideoQualityOption("720P", url720),
+            VideoQualityOption("480P", url480),
+        )
+
+        assertEquals(url480, selectAutoUpgradeQuality(qualities, url1080, preferHighQuality = false)?.url)
+        assertNull(selectAutoUpgradeQuality(qualities, url480, preferHighQuality = false))
+        assertEquals(url480, selectPreferredInitialQualityUrl(qualities, url1080, preferHighQuality = false))
+        assertEquals(url1080, selectPreferredInitialQualityUrl(qualities, url1080, preferHighQuality = true))
+    }
 }

@@ -89,4 +89,13 @@ class SubCommentPicDedupTest {
         assertEquals(0, rolledBack.subComments.first().likeCount)
         assertFalse(rolledBack.comments.first().subComments.first().liked)
     }
+
+    @Test
+    fun `isStatusAuthorUser matches by uid when both present and falls back to screenName`() {
+        val author = WeiboUser(uid = "10086", screenName = "原博主")
+        assertTrue(com.folio.feature.timeline.detail.isStatusAuthorUser(WeiboUser(uid = "10086", screenName = "改名了"), author))
+        assertFalse(com.folio.feature.timeline.detail.isStatusAuthorUser(WeiboUser(uid = "99999", screenName = "原博主"), author))
+        assertTrue(com.folio.feature.timeline.detail.isStatusAuthorUser(WeiboUser(uid = "", screenName = "原博主"), author))
+        assertFalse(com.folio.feature.timeline.detail.isStatusAuthorUser(WeiboUser(uid = "", screenName = "路人"), author))
+    }
 }

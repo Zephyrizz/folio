@@ -176,6 +176,9 @@ interface StatusHistoryDao {
 
     @Query("DELETE FROM status_history")
     suspend fun clearAll()
+
+    @Query("DELETE FROM status_history WHERE mid NOT IN (SELECT mid FROM status_history ORDER BY viewed_at DESC LIMIT :limit)")
+    suspend fun trimToLatest(limit: Int = 200): Int
 }
 
 @Dao
@@ -188,6 +191,9 @@ interface UserHistoryDao {
 
     @Query("DELETE FROM user_history")
     suspend fun clearAll()
+
+    @Query("DELETE FROM user_history WHERE uid NOT IN (SELECT uid FROM user_history ORDER BY visited_at DESC LIMIT :limit)")
+    suspend fun trimToLatest(limit: Int = 100): Int
 }
 
 @Database(

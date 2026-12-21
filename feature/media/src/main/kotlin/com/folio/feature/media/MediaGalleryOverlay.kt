@@ -151,6 +151,7 @@ fun MediaGalleryOverlay(
     items: List<WeiboMediaItem>,
     initialIndex: Int,
     imageQualityTier: Int = 1,
+    saveOriginalByDefault: Boolean = true,
     okHttpClient: OkHttpClient,
     onOpenVideo: (WeiboMediaItem) -> Unit,
     onResolveStatusCaption: (suspend (mid: String) -> String?)? = null,
@@ -223,7 +224,11 @@ fun MediaGalleryOverlay(
         qrDecodedResult = null
         val targetItem = items.getOrElse(pagerState.currentPage) { items.first() }
         val targetKey = mediaTransitionKey(targetItem.id, targetItem.thumbnailUrl)
-        val fitted = computeFittedRect(viewportWidthPx, viewportHeightPx, itemAspectRatio(targetItem))
+        val fitted = if (targetItem.isUltraLong && targetItem.type == WeiboMediaType.IMAGE) {
+            MediaSourceBounds(0f, 0f, viewportWidthPx, viewportHeightPx, 0f)
+        } else {
+            computeFittedRect(viewportWidthPx, viewportHeightPx, itemAspectRatio(targetItem))
+        }
         if (transitionPhase == MediaTransitionPhase.OPENING && openSourceBounds != null) {
             val openFraction = openProgress.value.coerceIn(0f, 1f)
             closeStartBounds = lerpBounds(openSourceBounds!!, fitted, openFraction)
@@ -452,6 +457,7 @@ fun MediaGalleryOverlay(
                             okHttpClient = okHttpClient,
                             onTap = { showChrome = !showChrome },
                             onLongPress = { actionMenuTarget = item },
+                            onScaleChanged = { if (page == pagerState.currentPage) activeScale = it },
                             topToolbarClearance = 60.dp,
                         )
                     } else {
@@ -485,7 +491,11 @@ fun MediaGalleryOverlay(
 
         // Shared-element hero flight overlay (opening & closing using synchronous Bitmaps for zero black flash)
         if (transitionPhase == MediaTransitionPhase.OPENING && activeOpenBounds != null) {
-            val destRect = computeFittedRect(viewportWidthPx, viewportHeightPx, itemAspectRatio(initItem))
+            val destRect = if (initItem.isUltraLong && initItem.type == WeiboMediaType.IMAGE) {
+                MediaSourceBounds(0f, 0f, viewportWidthPx, viewportHeightPx, 0f)
+            } else {
+                computeFittedRect(viewportWidthPx, viewportHeightPx, itemAspectRatio(initItem))
+            }
             val frameRect = lerpBounds(activeOpenBounds, destRect, openProgress.value.coerceIn(0f, 1.05f))
             val cornerDp = with(density) { frameRect.cornerRadiusPx.toDp() }
             val widthDp = with(density) { frameRect.width.toDp() }
@@ -622,7 +632,14 @@ fun MediaGalleryOverlay(
                                         var savedCount = 0
                                         var duplicateCount = 0
                                         for (media in items) {
-                                            val res = saveMediaItem(context, okHttpClient, media, forceStaticImage = true)
+                                            val res = saveMediaItem(
+                                                context = context,
+                                                okHttpClient = okHttpClient,
+                                                item = media,
+                                                forceStaticImage = true,
+                                                imageQualityTier = imageQualityTier,
+                                                saveOriginalByDefault = saveOriginalByDefault,
+                                            )
                                             when (res.getOrNull()) {
                                                 is MediaSaveOutcome.Saved -> savedCount++
                                                 is MediaSaveOutcome.AlreadyExists -> duplicateCount++
@@ -670,7 +687,14 @@ fun MediaGalleryOverlay(
                             haptics.confirm()
                             scope.launch {
                                 isWorking = true
-                                val res = saveMediaItem(context, okHttpClient, currentItem, forceStaticImage = true)
+                                val res = saveMediaItem(
+                                    context = context,
+                                    okHttpClient = okHttpClient,
+                                    item = currentItem,
+                                    forceStaticImage = true,
+                                    imageQualityTier = imageQualityTier,
+                                    saveOriginalByDefault = saveOriginalByDefault,
+                                )
                                 isWorking = false
                                 snackbarHostState.showSnackbar(
                                     res.fold(
@@ -825,7 +849,14 @@ fun MediaGalleryOverlay(
                                 haptics.confirm()
                                 scope.launch {
                                     isWorking = true
-                                    val res = saveMediaItem(context, okHttpClient, target, forceStaticImage = true)
+                                    val res = saveMediaItem(
+                                        context = context,
+                                        okHttpClient = okHttpClient,
+                                        item = target,
+                                        forceStaticImage = true,
+                                        imageQualityTier = imageQualityTier,
+                                        saveOriginalByDefault = saveOriginalByDefault,
+                                    )
                                     isWorking = false
                                     snackbarHostState.showSnackbar(
                                         res.fold(
@@ -1612,6 +1643,8 @@ private suspend fun saveMediaItem(
     okHttpClient: OkHttpClient,
     item: WeiboMediaItem,
     forceStaticImage: Boolean = false,
+    imageQualityTier: Int = 2,
+    saveOriginalByDefault: Boolean = true,
 ): Result<MediaSaveOutcome> {
     return when {
         item.type == WeiboMediaType.VIDEO && !item.videoUrl.isNullOrBlank() ->
@@ -1620,10 +1653,12 @@ private suspend fun saveMediaItem(
         item.type == WeiboMediaType.LIVE_PHOTO && !forceStaticImage && !item.videoUrl.isNullOrBlank() ->
             MediaStoreSaver.saveVideoToGallery(context, okHttpClient, item.videoUrl!!, "Folio_Live")
                 .map { MediaSaveOutcome.Saved(it) }
-        else -> MediaStoreSaver.saveOriginalImageWithOutcome(
+        else -> MediaStoreSaver.saveImageWithOutcome(
             context = context,
             okHttpClient = okHttpClient,
             item = item,
+            preferredUrl = item.imageUrlForTier(imageQualityTier),
+            saveOriginal = saveOriginalByDefault,
         )
     }
 }

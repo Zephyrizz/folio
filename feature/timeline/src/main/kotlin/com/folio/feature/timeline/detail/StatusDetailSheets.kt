@@ -2,6 +2,8 @@ package com.folio.feature.timeline.detail
 
 import android.content.Intent
 import android.graphics.Bitmap
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -59,6 +61,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -97,7 +100,10 @@ import com.folio.core.network.WeiboComment
 import com.folio.core.network.WeiboEditHistoryItem
 import com.folio.core.network.WeiboMediaItem
 import com.folio.core.network.WeiboTimeFormatter
+import com.folio.core.network.WeiboUser
+import com.folio.core.ui.FolioAuthorBadgePill
 import com.folio.core.ui.FolioDesign
+import com.folio.core.ui.FolioEaseOut
 import com.folio.core.ui.FolioGroupedCard
 import com.folio.core.ui.FolioGroupedRow
 import com.folio.core.ui.FolioHairlineDivider
@@ -105,6 +111,8 @@ import com.folio.core.ui.FolioSheetHandle
 import com.folio.core.ui.WeiboRichText
 import com.folio.core.ui.folioRaisedSurface
 import com.folio.feature.media.MediaStoreSaver
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -237,6 +245,8 @@ fun EditHistorySheet(
 fun SubCommentsSheet(
     rootComment: WeiboComment,
     subComments: List<WeiboComment>,
+    statusAuthor: WeiboUser? = null,
+    anchorCommentId: String? = null,
     isLoading: Boolean,
     hasMore: Boolean,
     loadMoreError: String? = null,
@@ -249,6 +259,32 @@ fun SubCommentsSheet(
 ) {
     val tokens = FolioDesign.tokens
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val subHighlightAlpha = remember(rootComment.id) { Animatable(0f) }
+    var triggeredSubFlash by remember(rootComment.id) { mutableStateOf<String?>(null) }
+    var activeSubFlashTrigger by remember(rootComment.id) { mutableStateOf<String?>(null) }
+    var sheetEntered by remember(rootComment.id) { mutableStateOf(false) }
+
+    LaunchedEffect(rootComment.id, sheetState) {
+        snapshotFlow { sheetState.currentValue == SheetValue.Expanded }.first { it }
+        delay(180L)
+        sheetEntered = true
+    }
+
+    LaunchedEffect(activeSubFlashTrigger) {
+        if (activeSubFlashTrigger == null) return@LaunchedEffect
+        try {
+            delay(100L)
+            subHighlightAlpha.snapTo(0f)
+            subHighlightAlpha.animateTo(1f, tween(durationMillis = 160, easing = FolioEaseOut))
+            delay(320L)
+            subHighlightAlpha.animateTo(0f, tween(durationMillis = 720, easing = FolioEaseOut))
+        } finally {
+            if (subHighlightAlpha.value > 0f) {
+                subHighlightAlpha.snapTo(0f)
+            }
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -283,6 +319,7 @@ fun SubCommentsSheet(
 
             SubCommentItemRow(
                 comment = rootComment,
+                statusAuthor = statusAuthor,
                 onClick = { onReplyClick(rootComment) },
                 onLikeClick = { onLikeClick(rootComment) },
                 onLongPress = { onCommentLongPress(rootComment) },
@@ -311,6 +348,21 @@ fun SubCommentsSheet(
                     val dedupedSubComments = remember(rootComment.id, rootComment.picItem, subComments) {
                         deduplicateSubCommentPictures(rootComment, subComments)
                     }
+                    var lastScrolledSubAnchor by remember(rootComment.id) { mutableStateOf<String?>(null) }
+                    LaunchedEffect(anchorCommentId, dedupedSubComments, isLoading, sheetEntered) {
+                        val targetId = anchorCommentId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+                        if (!sheetEntered || isLoading) return@LaunchedEffect
+                        val matchIdx = dedupedSubComments.indexOfFirst { it.id == targetId || it.mid == targetId }
+                        if (matchIdx < 0) return@LaunchedEffect
+                        if (lastScrolledSubAnchor != targetId) {
+                            lastScrolledSubAnchor = targetId
+                            subListState.animateScrollToItem(matchIdx)
+                        }
+                        if (triggeredSubFlash != targetId) {
+                            triggeredSubFlash = targetId
+                            activeSubFlashTrigger = "${rootComment.id}:$targetId"
+                        }
+                    }
                     LaunchedEffect(subListState, dedupedSubComments.size, hasMore, isLoading, loadMoreError) {
                         snapshotFlow {
                             val layoutInfo = subListState.layoutInfo
@@ -334,8 +386,12 @@ fun SubCommentsSheet(
                             .heightIn(max = 420.dp),
                     ) {
                         itemsIndexed(dedupedSubComments, key = { _, sub -> sub.id }) { idx, sub ->
+                            val isAnchoredSub = !anchorCommentId.isNullOrBlank() &&
+                                (sub.id == anchorCommentId || sub.mid == anchorCommentId)
                             SubCommentItemRow(
                                 comment = sub,
+                                statusAuthor = statusAuthor,
+                                highlightAlpha = if (isAnchoredSub) subHighlightAlpha.value else 0f,
                                 onClick = { onReplyClick(sub) },
                                 onLikeClick = { onLikeClick(sub) },
                                 onLongPress = { onCommentLongPress(sub) },
@@ -383,6 +439,8 @@ fun SubCommentsSheet(
 @Composable
 private fun SubCommentItemRow(
     comment: WeiboComment,
+    statusAuthor: WeiboUser? = null,
+    highlightAlpha: Float = 0f,
     onClick: () -> Unit,
     onLikeClick: () -> Unit,
     onLongPress: () -> Unit,
@@ -394,6 +452,13 @@ private fun SubCommentItemRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (highlightAlpha > 0.001f) {
+                    Modifier.background(tokens.inkPrimary.copy(alpha = 0.14f * highlightAlpha))
+                } else {
+                    Modifier
+                },
+            )
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongPress,
@@ -437,14 +502,26 @@ private fun SubCommentItemRow(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text(
-                        text = comment.user.screenName,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = tokens.inkPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    val showAuthorBadge = reading.showAuthorBadgeInComments &&
+                        statusAuthor != null &&
+                        isStatusAuthorUser(comment.user, statusAuthor)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = comment.user.screenName,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (showAuthorBadge) {
+                            FolioAuthorBadgePill()
+                        }
+                    }
                     val displayCreatedAt = WeiboTimeFormatter.displayTime(
                         epochMillis = comment.createdAtEpochMs,
                         fallback = comment.createdAt,

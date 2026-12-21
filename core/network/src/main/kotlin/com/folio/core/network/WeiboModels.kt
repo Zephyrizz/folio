@@ -71,6 +71,16 @@ data class WeiboMediaItem(
             else -> largeUrl.ifBlank { originalUrl.ifBlank { thumbnailUrl } }
         }
     }
+
+    fun feedPreviewUrl(tier: Int, isSingle: Boolean): String {
+        if (type == WeiboMediaType.VIDEO) return thumbnailUrl.ifBlank { largeUrl }
+        return when (tier) {
+            0 -> thumbnailUrl.ifBlank { largeUrl }
+            1 -> if (isSingle) largeUrl.ifBlank { thumbnailUrl } else thumbnailUrl.ifBlank { largeUrl }
+            2 -> if (isSingle) originalUrl.ifBlank { largeUrl.ifBlank { thumbnailUrl } } else largeUrl.ifBlank { thumbnailUrl }
+            else -> if (isSingle) largeUrl.ifBlank { thumbnailUrl } else thumbnailUrl.ifBlank { largeUrl }
+        }
+    }
 }
 
 @Serializable
@@ -334,6 +344,8 @@ data class MessageNoticeItem(
     val targetStatus: WeiboStatus? = null,
     val targetMid: String? = null,
     val anchorCommentId: String? = null,
+    val anchorRootCommentId: String? = null,
+    val anchorRootComment: WeiboComment? = null,
     val isFollowing: Boolean = false,
     val followMe: Boolean = false,
     val links: List<WeiboLinkItem> = emptyList(),
@@ -344,6 +356,7 @@ data class MessageNoticePage(
     val items: List<MessageNoticeItem>,
     val nextPage: Int = 2,
     val hasMore: Boolean = false,
+    val nextMaxId: String? = null,
 )
 
 @Serializable
