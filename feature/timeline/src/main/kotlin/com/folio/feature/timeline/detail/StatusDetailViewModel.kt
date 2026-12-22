@@ -652,7 +652,7 @@ class StatusDetailController(
         _uiState.update { it.copy(showCommentComposer = false, commentComposerTarget = null) }
     }
 
-    fun submitComment(text: String) {
+    fun submitComment(text: String, alsoRepost: Boolean = false) {
         val clean = text.trim()
         if (clean.isEmpty()) return
         val target = _uiState.value.commentComposerTarget
@@ -660,15 +660,26 @@ class StatusDetailController(
         _uiState.update { it.copy(commentSubmitting = true) }
         scope.launch {
             val res = if (target == null) {
-                networkClient.postComment(mid, clean)
+                networkClient.publishComment(mid, clean, alsoRepost = alsoRepost)
             } else {
-                networkClient.replyToComment(mid, target.id, clean)
+                networkClient.publishReply(mid, target.id, clean, alsoRepost = alsoRepost)
             }
             _uiState.update { it.copy(commentSubmitting = false) }
             when (res) {
                 is NetworkResult.Success -> {
-                    _uiState.update { it.copy(showCommentComposer = false, commentComposerTarget = null) }
-                    onToast("评论已发送")
+                    _uiState.update { cur ->
+                        val updatedStatus = if (alsoRepost) {
+                            cur.status.copy(repostsCount = cur.status.repostsCount + 1).also(onStatusMutated)
+                        } else {
+                            cur.status
+                        }
+                        cur.copy(
+                            status = updatedStatus,
+                            showCommentComposer = false,
+                            commentComposerTarget = null,
+                        )
+                    }
+                    onToast(if (alsoRepost) "评论并转发成功" else "评论已发送")
                     loadComments(reset = true)
                     if (target != null && _uiState.value.activeSubCommentRoot != null) {
                         loadSubComments(reset = true)
@@ -687,11 +698,15 @@ class StatusDetailController(
         it.copy(showRepostSheet = false, repostInitialText = "")
     }
 
-    fun submitRepost(content: String, isFastRepost: Boolean = false) {
+    fun submitRepost(content: String, isFastRepost: Boolean = false, alsoComment: Boolean = false) {
         val mid = _uiState.value.status.mid
         _uiState.update { it.copy(repostSubmitting = true) }
         scope.launch {
-            val res = networkClient.repostStatus(mid, content, isFastRepost = isFastRepost)
+            val res = if (!isFastRepost && alsoComment) {
+                networkClient.publishRepost(mid, content, commentMode = 1)
+            } else {
+                networkClient.repostStatus(mid, content, isFastRepost = isFastRepost)
+            }
             _uiState.update { it.copy(repostSubmitting = false) }
             when (res) {
                 is NetworkResult.Success -> {
@@ -700,7 +715,16 @@ class StatusDetailController(
                         onStatusMutated(updated)
                         cur.copy(status = updated, showRepostSheet = false)
                     }
-                    onToast(if (isFastRepost) "已快转微博" else "转发成功")
+                    if (!isFastRepost && alsoComment) {
+                        loadComments(reset = true)
+                    }
+                    onToast(
+                        when {
+                            isFastRepost -> "已快转微博"
+                            alsoComment -> "转发并评论成功"
+                            else -> "转发成功"
+                        },
+                    )
                 }
                 is NetworkResult.Failure -> onToast(res.error.message)
             }

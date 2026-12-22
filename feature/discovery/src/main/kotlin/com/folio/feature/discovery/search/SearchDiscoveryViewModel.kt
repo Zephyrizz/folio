@@ -7,6 +7,9 @@ import com.folio.core.database.BlacklistDao
 import com.folio.core.database.BlacklistFilterEngine
 import com.folio.core.database.BlacklistRuleEntity
 import com.folio.core.database.FolioPreferencesRepository
+import com.folio.core.database.FolioUserPreferences
+import com.folio.core.database.HotSearchCategoryConfig
+import com.folio.core.network.HotSearchCategory
 import com.folio.core.network.HotSearchItem
 import com.folio.core.network.NetworkResult
 import com.folio.core.network.SearchTabType
@@ -14,6 +17,7 @@ import com.folio.core.network.SuperTopicItem
 import com.folio.core.network.WeiboNetworkClient
 import com.folio.core.network.WeiboStatus
 import com.folio.core.network.WeiboUserProfile
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -27,10 +31,16 @@ data class SearchDiscoveryUiState(
     val query: String = "",
     val selectedTab: SearchTabType = SearchTabType.STATUS,
     val hasSubmitted: Boolean = false,
+    val canReturnToLanding: Boolean = false,
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val hotSearches: List<HotSearchItem> = emptyList(),
     val hotSearchesLoading: Boolean = false,
+    val hotSearchCategories: List<HotSearchCategoryConfig> = FolioUserPreferences.defaultHotSearchCategories(),
+    val selectedHotCategory: HotSearchCategory = HotSearchCategory.REALTIME,
+    val hotSearchesByCategory: Map<HotSearchCategory, List<HotSearchItem>> = emptyMap(),
+    val loadingHotCategories: Set<HotSearchCategory> = emptySet(),
+    val hotSearchErrors: Map<HotSearchCategory, String> = emptyMap(),
     val searchHistory: List<String> = emptyList(),
     val recordSearchHistory: Boolean = true,
     val showHotSearch: Boolean = true,
@@ -41,6 +51,96 @@ data class SearchDiscoveryUiState(
     val userPage: Int = 1,
     val userHasMore: Boolean = false,
     val topicResults: List<SuperTopicItem> = emptyList(),
+)
+
+internal fun visibleHotSearchCategories(
+    configs: List<HotSearchCategoryConfig>,
+): List<HotSearchCategory> {
+    val visible = configs.mapNotNull { cfg ->
+        if (cfg.enabled) HotSearchCategory.fromId(cfg.id) else null
+    }
+    return visible.ifEmpty { listOf(HotSearchCategory.REALTIME) }
+}
+
+internal fun resolveSelectedHotSearchCategory(
+    configs: List<HotSearchCategoryConfig>,
+    current: HotSearchCategory,
+): HotSearchCategory {
+    val visible = visibleHotSearchCategories(configs)
+    return if (current in visible) current else visible.first()
+}
+
+internal fun toggleHotSearchCategoryVisibility(
+    configs: List<HotSearchCategoryConfig>,
+    id: String,
+): List<HotSearchCategoryConfig>? {
+    val target = configs.firstOrNull { it.id == id } ?: return configs
+    if (target.enabled && configs.count { it.enabled } <= 1) {
+        return null
+    }
+    return configs.map { cfg ->
+        if (cfg.id == id) cfg.copy(enabled = !cfg.enabled) else cfg
+    }
+}
+
+internal fun stepVisibleHotSearchCategory(
+    visible: List<HotSearchCategory>,
+    current: HotSearchCategory,
+    delta: Int,
+): HotSearchCategory? {
+    val idx = visible.indexOf(current)
+    val nextIdx = idx + delta
+    if (idx < 0 || nextIdx !in visible.indices || delta == 0) return null
+    return visible[nextIdx]
+}
+
+internal enum class SearchBackAction {
+    RETURN_TO_LANDING,
+    EXIT_SEARCH,
+}
+
+internal fun resolveSearchBackAction(state: SearchDiscoveryUiState): SearchBackAction =
+    if (state.hasSubmitted && state.canReturnToLanding) {
+        SearchBackAction.RETURN_TO_LANDING
+    } else {
+        SearchBackAction.EXIT_SEARCH
+    }
+
+internal fun SearchDiscoveryUiState.withSearchSubmitted(
+    keyword: String,
+    fromLanding: Boolean,
+): SearchDiscoveryUiState {
+    val clean = keyword.trim()
+    val queryChanged = clean != query
+    return copy(
+        query = clean,
+        hasSubmitted = true,
+        canReturnToLanding = fromLanding,
+        isLoading = true,
+        errorMessage = null,
+        statusResults = if (queryChanged) emptyList() else statusResults,
+        statusPage = if (queryChanged) 1 else statusPage,
+        statusHasMore = if (queryChanged) false else statusHasMore,
+        userResults = if (queryChanged) emptyList() else userResults,
+        userPage = if (queryChanged) 1 else userPage,
+        userHasMore = if (queryChanged) false else userHasMore,
+        topicResults = if (queryChanged) emptyList() else topicResults,
+    )
+}
+
+internal fun SearchDiscoveryUiState.clearedToLanding(): SearchDiscoveryUiState = copy(
+    query = "",
+    hasSubmitted = false,
+    canReturnToLanding = false,
+    isLoading = false,
+    errorMessage = null,
+    statusResults = emptyList(),
+    statusPage = 1,
+    statusHasMore = false,
+    userResults = emptyList(),
+    userPage = 1,
+    userHasMore = false,
+    topicResults = emptyList(),
 )
 
 class SearchDiscoveryViewModel(
@@ -57,22 +157,32 @@ class SearchDiscoveryViewModel(
     val toast: SharedFlow<String> = _toast.asSharedFlow()
 
     private var blacklistRules: List<BlacklistRuleEntity> = emptyList()
+    private var searchJob: Job? = null
 
     init {
         viewModelScope.launch {
             preferencesRepository.preferences.collect { prefs ->
-                val needLoadHot = prefs.showHotSearchInSearch &&
-                    _uiState.value.hotSearches.isEmpty() &&
-                    !_uiState.value.hotSearchesLoading
-                _uiState.update {
-                    it.copy(
+                val normalizedCategories = FolioUserPreferences.normalizeHotSearchCategories(prefs.hotSearchCategories)
+                var activeCategory = HotSearchCategory.REALTIME
+                var needLoadHot = false
+                _uiState.update { cur ->
+                    activeCategory = resolveSelectedHotSearchCategory(normalizedCategories, cur.selectedHotCategory)
+                    needLoadHot = prefs.showHotSearchInSearch &&
+                        !cur.hotSearchesByCategory.containsKey(activeCategory) &&
+                        activeCategory !in cur.loadingHotCategories &&
+                        !cur.hotSearchErrors.containsKey(activeCategory)
+                    cur.copy(
                         searchHistory = prefs.searchHistory,
                         recordSearchHistory = prefs.recordSearchHistory,
                         showHotSearch = prefs.showHotSearchInSearch,
+                        hotSearchCategories = normalizedCategories,
+                        selectedHotCategory = activeCategory,
+                        hotSearches = cur.hotSearchesByCategory[activeCategory].orEmpty(),
+                        hotSearchesLoading = activeCategory in cur.loadingHotCategories,
                     )
                 }
                 if (needLoadHot) {
-                    loadHotSearches()
+                    loadHotSearches(activeCategory)
                 }
             }
         }
@@ -85,29 +195,131 @@ class SearchDiscoveryViewModel(
             }
         }
         if (initialQuery.isNotBlank()) {
-            executeSearch(initialQuery)
+            executeSearch(initialQuery, fromLanding = false)
         }
     }
 
-    fun loadHotSearches() {
+    fun selectHotCategory(category: HotSearchCategory) {
+        val current = _uiState.value
+        val visible = visibleHotSearchCategories(current.hotSearchCategories)
+        if (category !in visible) return
+        val shouldLoad = !current.hotSearchesByCategory.containsKey(category) &&
+            category !in current.loadingHotCategories
+        _uiState.update { cur ->
+            cur.copy(
+                selectedHotCategory = category,
+                hotSearches = cur.hotSearchesByCategory[category].orEmpty(),
+                hotSearchesLoading = category in cur.loadingHotCategories,
+            )
+        }
+        if (shouldLoad && current.showHotSearch) {
+            loadHotSearches(category)
+        }
+    }
+
+    fun loadHotSearches(
+        category: HotSearchCategory = _uiState.value.selectedHotCategory,
+        forceRefresh: Boolean = false,
+    ) {
+        val curState = _uiState.value
+        if (category in curState.loadingHotCategories) return
+        if (!forceRefresh && curState.hotSearchesByCategory.containsKey(category)) return
+
         viewModelScope.launch {
-            _uiState.update { it.copy(hotSearchesLoading = true) }
-            when (val res = networkClient.fetchHotSearch()) {
-                is NetworkResult.Success -> _uiState.update {
-                    it.copy(hotSearches = res.data.take(50), hotSearchesLoading = false)
+            _uiState.update { cur ->
+                val nextLoading = cur.loadingHotCategories + category
+                val nextErrors = cur.hotSearchErrors - category
+                cur.copy(
+                    loadingHotCategories = nextLoading,
+                    hotSearchErrors = nextErrors,
+                    hotSearchesLoading = if (cur.selectedHotCategory == category) true else cur.hotSearchesLoading,
+                )
+            }
+            when (val res = networkClient.fetchHotSearch(category)) {
+                is NetworkResult.Success -> _uiState.update { cur ->
+                    val items = res.data.take(50)
+                    val nextMap = cur.hotSearchesByCategory + (category to items)
+                    val nextLoading = cur.loadingHotCategories - category
+                    cur.copy(
+                        hotSearchesByCategory = nextMap,
+                        loadingHotCategories = nextLoading,
+                        hotSearchErrors = cur.hotSearchErrors - category,
+                        hotSearches = if (cur.selectedHotCategory == category) items else cur.hotSearches,
+                        hotSearchesLoading = if (cur.selectedHotCategory == category) false else cur.hotSearchesLoading,
+                    )
                 }
-                is NetworkResult.Failure -> _uiState.update { it.copy(hotSearchesLoading = false) }
+                is NetworkResult.Failure -> _uiState.update { cur ->
+                    val nextLoading = cur.loadingHotCategories - category
+                    cur.copy(
+                        loadingHotCategories = nextLoading,
+                        hotSearchErrors = cur.hotSearchErrors + (category to res.error.message),
+                        hotSearchesLoading = if (cur.selectedHotCategory == category) false else cur.hotSearchesLoading,
+                    )
+                }
             }
         }
     }
 
-    fun updateQuery(q: String) {
-        _uiState.update {
-            it.copy(
-                query = q,
-                hasSubmitted = if (q.isBlank()) false else it.hasSubmitted,
+    fun commitHotSearchCategories(items: List<HotSearchCategoryConfig>) {
+        val normalized = FolioUserPreferences.normalizeHotSearchCategories(items)
+        _uiState.update { cur ->
+            val active = resolveSelectedHotSearchCategory(normalized, cur.selectedHotCategory)
+            cur.copy(
+                hotSearchCategories = normalized,
+                selectedHotCategory = active,
+                hotSearches = cur.hotSearchesByCategory[active].orEmpty(),
+                hotSearchesLoading = active in cur.loadingHotCategories,
             )
         }
+        viewModelScope.launch {
+            preferencesRepository.setHotSearchCategories(normalized)
+        }
+    }
+
+    fun toggleHotSearchCategoryHidden(id: String) {
+        val current = _uiState.value.hotSearchCategories
+        val updated = toggleHotSearchCategoryVisibility(current, id)
+        if (updated == null) {
+            viewModelScope.launch {
+                _toast.emit("至少保留 1 个栏目，如需全部隐藏请前往设置关闭实时热搜")
+            }
+            return
+        }
+        commitHotSearchCategories(updated)
+    }
+
+    fun resetHotSearchCategories() {
+        val defaults = FolioUserPreferences.defaultHotSearchCategories()
+        _uiState.update { cur ->
+            cur.copy(
+                hotSearchCategories = defaults,
+                selectedHotCategory = HotSearchCategory.REALTIME,
+                hotSearches = cur.hotSearchesByCategory[HotSearchCategory.REALTIME].orEmpty(),
+                hotSearchesLoading = HotSearchCategory.REALTIME in cur.loadingHotCategories,
+            )
+        }
+        viewModelScope.launch {
+            preferencesRepository.setHotSearchCategories(defaults)
+        }
+        if (_uiState.value.showHotSearch && !_uiState.value.hotSearchesByCategory.containsKey(HotSearchCategory.REALTIME)) {
+            loadHotSearches(HotSearchCategory.REALTIME)
+        }
+    }
+
+    fun updateQuery(q: String) {
+        if (q.isBlank()) {
+            searchJob?.cancel()
+            searchJob = null
+            _uiState.update { it.clearedToLanding() }
+        } else {
+            _uiState.update { it.copy(query = q) }
+        }
+    }
+
+    fun returnToLanding() {
+        searchJob?.cancel()
+        searchJob = null
+        _uiState.update { it.clearedToLanding() }
     }
 
     fun selectTab(tab: SearchTabType) {
@@ -123,18 +335,15 @@ class SearchDiscoveryViewModel(
         }
     }
 
-    fun executeSearch(keyword: String = _uiState.value.query) {
+    fun executeSearch(
+        keyword: String = _uiState.value.query,
+        fromLanding: Boolean = !_uiState.value.hasSubmitted || _uiState.value.canReturnToLanding,
+    ) {
         val clean = keyword.trim()
         if (clean.isBlank()) return
-        _uiState.update {
-            it.copy(
-                query = clean,
-                hasSubmitted = true,
-                isLoading = true,
-                errorMessage = null,
-            )
-        }
-        viewModelScope.launch {
+        searchJob?.cancel()
+        _uiState.update { it.withSearchSubmitted(clean, fromLanding = fromLanding) }
+        searchJob = viewModelScope.launch {
             if (_uiState.value.recordSearchHistory) {
                 preferencesRepository.addSearchHistory(clean)
             }

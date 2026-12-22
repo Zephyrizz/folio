@@ -37,7 +37,7 @@ enum class ImageViewQuality(val label: String, val tier: Int) {
     ORIGINAL("原画", 2);
 
     fun resolveTier(isOnWifi: Boolean): Int = when (this) {
-        AUTO -> if (isOnWifi) 2 else 0
+        AUTO -> if (isOnWifi) 2 else 1
         STANDARD -> 0
         HIGH -> 1
         ORIGINAL -> 2
@@ -158,6 +158,12 @@ enum class CacheSizeLimit(val label: String, val maxSizeMb: Int) {
 }
 
 @Serializable
+data class HotSearchCategoryConfig(
+    val id: String,
+    val enabled: Boolean = true,
+)
+
+@Serializable
 data class MineMenuItemConfig(
     val id: String,
     val title: String,
@@ -220,6 +226,7 @@ data class FolioUserPreferences(
     val unreadPollingIntervalMinutes: Int = 30,
     val recordSearchHistory: Boolean = true,
     val showHotSearchInSearch: Boolean = true,
+    val hotSearchCategories: List<HotSearchCategoryConfig> = defaultHotSearchCategories(),
     val searchHistory: List<String> = emptyList(),
     val browserTextZoom: Int = 100,
     val statusFontSizeSp: Int = 16,
@@ -241,6 +248,38 @@ data class FolioUserPreferences(
     }
 
     companion object {
+        fun defaultHotSearchCategories(): List<HotSearchCategoryConfig> = listOf(
+            HotSearchCategoryConfig("realtime", enabled = true),
+            HotSearchCategoryConfig("mine", enabled = true),
+            HotSearchCategoryConfig("entertainment", enabled = true),
+            HotSearchCategoryConfig("social", enabled = true),
+            HotSearchCategoryConfig("technology", enabled = true),
+            HotSearchCategoryConfig("life", enabled = true),
+            HotSearchCategoryConfig("sport", enabled = true),
+            HotSearchCategoryConfig("acg", enabled = true),
+        )
+
+        fun normalizeHotSearchCategories(saved: List<HotSearchCategoryConfig>): List<HotSearchCategoryConfig> {
+            val defaults = defaultHotSearchCategories()
+            val defaultIds = defaults.map { it.id }.toSet()
+            val seen = mutableSetOf<String>()
+            val result = mutableListOf<HotSearchCategoryConfig>()
+            for (item in saved) {
+                if (item.id !in defaultIds) continue
+                if (!seen.add(item.id)) continue
+                result += HotSearchCategoryConfig(id = item.id, enabled = item.enabled)
+            }
+            for (base in defaults) {
+                if (seen.add(base.id)) {
+                    result += base
+                }
+            }
+            if (result.none { it.enabled } && result.isNotEmpty()) {
+                result[0] = result[0].copy(enabled = true)
+            }
+            return result
+        }
+
         fun defaultMineMenuItems(): List<MineMenuItemConfig> = listOf(
             MineMenuItemConfig("profile", "我的主页", group = 1, enabled = true),
             MineMenuItemConfig("favorites", "我的收藏", group = 1, enabled = true),
@@ -350,6 +389,10 @@ class FolioPreferencesRepository(
             ?.let { raw -> runCatching { json.decodeFromString<List<MineMenuItemConfig>>(raw) }.getOrNull() }
             ?.let { FolioUserPreferences.normalizeMineMenuItems(it) }
             ?: FolioUserPreferences.defaultMineMenuItems()
+        val hotSearchCategories = prefs[KEY_HOT_SEARCH_CATEGORIES_JSON]
+            ?.let { raw -> runCatching { json.decodeFromString<List<HotSearchCategoryConfig>>(raw) }.getOrNull() }
+            ?.let { FolioUserPreferences.normalizeHotSearchCategories(it) }
+            ?: FolioUserPreferences.defaultHotSearchCategories()
         val searchHistory = prefs[KEY_SEARCH_HISTORY_JSON]
             ?.let { raw -> runCatching { json.decodeFromString<List<String>>(raw) }.getOrNull() }
             .orEmpty()
@@ -403,6 +446,7 @@ class FolioPreferencesRepository(
             unreadPollingIntervalMinutes = (prefs[KEY_UNREAD_POLLING_INTERVAL] ?: 30).coerceIn(15, 60),
             recordSearchHistory = prefs[KEY_RECORD_SEARCH_HISTORY] ?: true,
             showHotSearchInSearch = prefs[KEY_SHOW_HOT_SEARCH] ?: true,
+            hotSearchCategories = hotSearchCategories,
             searchHistory = searchHistory,
             browserTextZoom = (prefs[KEY_BROWSER_TEXT_ZOOM] ?: 100).coerceIn(85, 130),
             statusFontSizeSp = (prefs[KEY_STATUS_FONT_SIZE_SP] ?: 16).coerceIn(13, 22),
@@ -581,6 +625,11 @@ class FolioPreferencesRepository(
         context.folioDataStore.edit { it[KEY_SHOW_HOT_SEARCH] = enabled }
     }
 
+    suspend fun setHotSearchCategories(items: List<HotSearchCategoryConfig>) {
+        val normalized = FolioUserPreferences.normalizeHotSearchCategories(items)
+        context.folioDataStore.edit { it[KEY_HOT_SEARCH_CATEGORIES_JSON] = json.encodeToString(normalized) }
+    }
+
     suspend fun addSearchHistory(query: String) {
         val clean = query.trim()
         if (clean.isBlank()) return
@@ -682,6 +731,7 @@ class FolioPreferencesRepository(
         val validCategories = UnreadBadgeCategory.defaultKeys()
         val badgeCategories = snapshot.unreadBadgeCategories.intersect(validCategories)
         val normalizedMine = FolioUserPreferences.normalizeMineMenuItems(snapshot.mineMenuItems)
+        val normalizedHotCategories = FolioUserPreferences.normalizeHotSearchCategories(snapshot.hotSearchCategories)
 
         context.folioDataStore.edit { prefs ->
             prefs[KEY_THEME_MODE] = themeMode.name
@@ -722,6 +772,7 @@ class FolioPreferencesRepository(
             prefs[KEY_UNREAD_POLLING_INTERVAL] = snapshot.unreadPollingIntervalMinutes.coerceIn(15, 60)
             prefs[KEY_RECORD_SEARCH_HISTORY] = snapshot.recordSearchHistory
             prefs[KEY_SHOW_HOT_SEARCH] = snapshot.showHotSearchInSearch
+            prefs[KEY_HOT_SEARCH_CATEGORIES_JSON] = json.encodeToString(normalizedHotCategories)
             prefs[KEY_BROWSER_TEXT_ZOOM] = snapshot.browserTextZoom.coerceIn(85, 130)
             prefs[KEY_STATUS_FONT_SIZE_SP] = snapshot.statusFontSizeSp.coerceIn(13, 22)
             prefs[KEY_MINE_MENU_ITEMS_JSON] = json.encodeToString(normalizedMine)
@@ -799,6 +850,7 @@ class FolioPreferencesRepository(
         private val KEY_UNREAD_POLLING_INTERVAL = intPreferencesKey("unread_polling_interval_minutes")
         private val KEY_RECORD_SEARCH_HISTORY = booleanPreferencesKey("record_search_history")
         private val KEY_SHOW_HOT_SEARCH = booleanPreferencesKey("show_hot_search_in_search")
+        private val KEY_HOT_SEARCH_CATEGORIES_JSON = stringPreferencesKey("hot_search_categories_json")
         private val KEY_SEARCH_HISTORY_JSON = stringPreferencesKey("search_history_json")
         private val KEY_BROWSER_TEXT_ZOOM = intPreferencesKey("browser_text_zoom")
         private val KEY_STATUS_FONT_SIZE_SP = intPreferencesKey("status_font_size_sp")

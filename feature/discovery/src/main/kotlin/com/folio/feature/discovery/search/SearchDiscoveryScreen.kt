@@ -1,5 +1,7 @@
 package com.folio.feature.discovery.search
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,6 +25,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -37,6 +41,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -50,8 +55,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +87,8 @@ import com.folio.core.ui.FolioMotion
 import com.folio.core.ui.FolioStateContainer
 import com.folio.core.ui.FolioTactilePillButton
 import com.folio.core.ui.WeiboStatusCard
+import com.folio.core.ui.folioHorizontalTabSwipe
+import com.folio.core.ui.folioRaisedSurface
 import com.folio.core.ui.rememberFolioHaptics
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -105,7 +114,32 @@ fun SearchDiscoveryScreen(
     val focusManager = LocalFocusManager.current
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
+    val channelRowState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    var showHotCategoryEditor by remember { mutableStateOf(false) }
+    val visibleHotCategories = remember(state.hotSearchCategories) {
+        visibleHotSearchCategories(state.hotSearchCategories)
+    }
+    val selectedHotIndex = visibleHotCategories.indexOf(state.selectedHotCategory).coerceAtLeast(0)
+    val activeHotError = state.hotSearchErrors[state.selectedHotCategory]
+    val canReturnToLanding = resolveSearchBackAction(state) == SearchBackAction.RETURN_TO_LANDING
+
+    LaunchedEffect(state.showHotSearch) {
+        if (!state.showHotSearch) {
+            showHotCategoryEditor = false
+        }
+    }
+
+    LaunchedEffect(selectedHotIndex, visibleHotCategories, state.hasSubmitted, state.showHotSearch) {
+        if (!state.hasSubmitted && state.showHotSearch && selectedHotIndex in visibleHotCategories.indices) {
+            channelRowState.animateScrollToItem(selectedHotIndex)
+        }
+    }
+
+    BackHandler(enabled = canReturnToLanding) {
+        focusManager.clearFocus()
+        viewModel.returnToLanding()
+    }
 
     LaunchedEffect(Unit) {
         viewModel.toast.collect { snackbarHostState.showSnackbar(it) }
@@ -150,7 +184,16 @@ fun SearchDiscoveryScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = {
+                            if (canReturnToLanding) {
+                                focusManager.clearFocus()
+                                viewModel.returnToLanding()
+                            } else {
+                                onBack()
+                            }
+                        },
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "返回",
@@ -245,11 +288,44 @@ fun SearchDiscoveryScreen(
                 .background(tokens.canvas)
                 .padding(innerPadding),
         ) {
-            if (!state.hasSubmitted) {
+            AnimatedContent(
+                targetState = state.hasSubmitted,
+                transitionSpec = { FolioMotion.pushPopContentTransform(isPush = targetState) },
+                label = "searchLandingResultsTransition",
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) { submitted ->
+            if (!submitted) {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(tokens.canvas),
+                        .background(tokens.canvas)
+                        .folioHorizontalTabSwipe(
+                            enabled = state.showHotSearch && visibleHotCategories.size > 1,
+                            canSwipePrev = selectedHotIndex > 0,
+                            canSwipeNext = selectedHotIndex < visibleHotCategories.lastIndex,
+                            onSwipePrev = {
+                                stepVisibleHotSearchCategory(
+                                    visible = visibleHotCategories,
+                                    current = state.selectedHotCategory,
+                                    delta = -1,
+                                )?.let { target ->
+                                    haptics.tick()
+                                    viewModel.selectHotCategory(target)
+                                }
+                            },
+                            onSwipeNext = {
+                                stepVisibleHotSearchCategory(
+                                    visible = visibleHotCategories,
+                                    current = state.selectedHotCategory,
+                                    delta = 1,
+                                )?.let { target ->
+                                    haptics.tick()
+                                    viewModel.selectHotCategory(target)
+                                }
+                            },
+                        ),
                     contentPadding = PaddingValues(
                         top = 14.dp,
                         bottom = 24.dp + navBarBottom,
@@ -329,14 +405,83 @@ fun SearchDiscoveryScreen(
 
                     if (state.showHotSearch) {
                         item(key = "hot_title") {
-                            Text(
-                                text = "实时热搜",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = tokens.inkSecondary,
+                            Row(
                                 modifier = Modifier
+                                    .fillMaxWidth()
                                     .padding(horizontal = tokens.gutter)
                                     .padding(bottom = 8.dp),
-                            )
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "实时热搜",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = tokens.inkSecondary,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            haptics.tick()
+                                            showHotCategoryEditor = true
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Tune,
+                                        contentDescription = "编辑热搜栏目",
+                                        tint = tokens.inkSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        item(key = "hot_categories") {
+                            LazyRow(
+                                state = channelRowState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 10.dp),
+                                contentPadding = PaddingValues(horizontal = tokens.gutter),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                items(
+                                    items = visibleHotCategories,
+                                    key = { it.id },
+                                ) { category ->
+                                    val selected = category == state.selectedHotCategory
+                                    Box(
+                                        modifier = Modifier
+                                            .height(30.dp)
+                                            .folioRaisedSurface(
+                                                shape = CircleShape,
+                                                backgroundColor = if (selected) tokens.inkPrimary else tokens.surface,
+                                                borderColor = if (selected) tokens.inkPrimary else tokens.hairline,
+                                                elevation = 0.dp,
+                                            )
+                                            .clickable {
+                                                if (!selected) {
+                                                    haptics.tick()
+                                                    viewModel.selectHotCategory(category)
+                                                }
+                                            }
+                                            .padding(horizontal = 12.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = category.label,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            ),
+                                            color = if (selected) tokens.canvas else tokens.inkPrimary,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         if (state.hotSearchesLoading && state.hotSearches.isEmpty()) {
@@ -350,10 +495,35 @@ fun SearchDiscoveryScreen(
                                     CircularProgressIndicator(color = tokens.inkPrimary, strokeWidth = 2.dp)
                                 }
                             }
+                        } else if (!activeHotError.isNullOrBlank() && state.hotSearches.isEmpty()) {
+                            item(key = "hot_error_${state.selectedHotCategory.id}") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = tokens.gutter, vertical = 32.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Text(
+                                        text = activeHotError,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.inkSecondary,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    FolioTactilePillButton(
+                                        text = "重试",
+                                        onClick = {
+                                            haptics.tick()
+                                            viewModel.loadHotSearches(state.selectedHotCategory, forceRefresh = true)
+                                        },
+                                        height = 34.dp,
+                                    )
+                                }
+                            }
                         } else {
                             itemsIndexed(
                                 items = state.hotSearches,
-                                key = { idx, item -> "${idx}_${item.rank}_${item.word}" },
+                                key = { idx, item -> "${state.selectedHotCategory.id}_${idx}_${item.rank}_${item.word}" },
                             ) { idx, item ->
                                 val isTop = item.rank in 0..3
                                 Row(
@@ -636,7 +806,19 @@ fun SearchDiscoveryScreen(
                     }
                 }
             }
+            }
         }
+    }
+
+    if (showHotCategoryEditor && state.showHotSearch) {
+        HotSearchCategoryEditorSheet(
+            categories = state.hotSearchCategories,
+            selectedCategory = state.selectedHotCategory,
+            onCommitOrder = viewModel::commitHotSearchCategories,
+            onToggleHidden = viewModel::toggleHotSearchCategoryHidden,
+            onResetDefault = viewModel::resetHotSearchCategories,
+            onDismiss = { showHotCategoryEditor = false },
+        )
     }
 }
 

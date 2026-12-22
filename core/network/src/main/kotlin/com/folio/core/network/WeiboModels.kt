@@ -12,6 +12,7 @@ data class WeiboUser(
     val verifiedType: Int = -1,
     val description: String = "",
     val ipLocation: String? = null,
+    val following: Boolean? = null,
 ) {
     val fullAvatarUrl: String
         get() = avatarOriginalUrl.ifBlank { avatarUrl }
@@ -129,6 +130,7 @@ data class WeiboStatus(
     val visibleType: Int = 0,
     val links: List<WeiboLinkItem> = emptyList(),
     val activityTitle: String? = null,
+    val isPromotedOrAd: Boolean = false,
 ) {
     val isUserActivity: Boolean
         get() = !activityTitle.isNullOrBlank()
@@ -195,6 +197,22 @@ data class HotSearchItem(
     val mid: String? = null,
     val mblogid: String? = null,
 )
+
+enum class HotSearchCategory(val id: String, val label: String) {
+    REALTIME("realtime", "热搜"),
+    MINE("mine", "我的"),
+    ENTERTAINMENT("entertainment", "文娱"),
+    SOCIAL("social", "社会"),
+    TECHNOLOGY("technology", "科技"),
+    LIFE("life", "生活"),
+    SPORT("sport", "体育"),
+    ACG("acg", "ACG"),
+    ;
+
+    companion object {
+        fun fromId(id: String): HotSearchCategory? = entries.firstOrNull { it.id == id }
+    }
+}
 
 enum class MessageCategory(val title: String) {
     AT_STATUS("@我的微博"),

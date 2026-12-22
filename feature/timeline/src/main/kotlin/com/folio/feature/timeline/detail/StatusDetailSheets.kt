@@ -2,6 +2,7 @@ package com.folio.feature.timeline.detail
 
 import android.content.Intent
 import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,22 +30,30 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as lazyGridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.rounded.AlternateEmail
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Share
@@ -81,10 +91,15 @@ import kotlinx.coroutines.flow.filter
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -92,12 +107,15 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.folio.core.database.StatusHistoryEntity
 import com.folio.core.database.UserHistoryEntity
 import com.folio.core.network.TranslateTargetLanguage
 import com.folio.core.network.WeiboComment
 import com.folio.core.network.WeiboEditHistoryItem
+import com.folio.core.network.WeiboEmojiCacheManager
+import com.folio.core.network.WeiboEmojiRegistry
 import com.folio.core.network.WeiboMediaItem
 import com.folio.core.network.WeiboTimeFormatter
 import com.folio.core.network.WeiboUser
@@ -107,9 +125,12 @@ import com.folio.core.ui.FolioEaseOut
 import com.folio.core.ui.FolioGroupedCard
 import com.folio.core.ui.FolioGroupedRow
 import com.folio.core.ui.FolioHairlineDivider
+import com.folio.core.ui.FolioPagedEmojiPicker
 import com.folio.core.ui.FolioSheetHandle
 import com.folio.core.ui.WeiboRichText
 import com.folio.core.ui.folioRaisedSurface
+import com.folio.core.ui.folioRecessedWell
+import com.folio.core.ui.rememberFolioHaptics
 import com.folio.feature.media.MediaStoreSaver
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -255,6 +276,10 @@ fun SubCommentsSheet(
     onLikeClick: (WeiboComment) -> Unit = {},
     onCommentLongPress: (WeiboComment) -> Unit,
     onOpenPic: (WeiboMediaItem) -> Unit = {},
+    onUserClick: (WeiboUser) -> Unit = {},
+    onMentionClick: (String) -> Unit = {},
+    onTopicClick: (String) -> Unit = {},
+    onLinkClick: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val tokens = FolioDesign.tokens
@@ -324,6 +349,10 @@ fun SubCommentsSheet(
                 onLikeClick = { onLikeClick(rootComment) },
                 onLongPress = { onCommentLongPress(rootComment) },
                 onOpenPic = onOpenPic,
+                onUserClick = onUserClick,
+                onMentionClick = onMentionClick,
+                onTopicClick = onTopicClick,
+                onLinkClick = onLinkClick,
             )
 
             FolioHairlineDivider()
@@ -396,6 +425,10 @@ fun SubCommentsSheet(
                                 onLikeClick = { onLikeClick(sub) },
                                 onLongPress = { onCommentLongPress(sub) },
                                 onOpenPic = onOpenPic,
+                                onUserClick = onUserClick,
+                                onMentionClick = onMentionClick,
+                                onTopicClick = onTopicClick,
+                                onLinkClick = onLinkClick,
                             )
                             if (idx < dedupedSubComments.lastIndex) {
                                 FolioHairlineDivider()
@@ -445,6 +478,10 @@ private fun SubCommentItemRow(
     onLikeClick: () -> Unit,
     onLongPress: () -> Unit,
     onOpenPic: (WeiboMediaItem) -> Unit,
+    onUserClick: (WeiboUser) -> Unit = {},
+    onMentionClick: (String) -> Unit = {},
+    onTopicClick: (String) -> Unit = {},
+    onLinkClick: ((String) -> Unit)? = null,
 ) {
     val tokens = FolioDesign.tokens
     val reading = FolioDesign.readingStyle
@@ -471,7 +508,8 @@ private fun SubCommentItemRow(
                 .size(34.dp)
                 .clip(avatarShape)
                 .background(tokens.surface)
-                .border(0.75.dp, tokens.hairline, avatarShape),
+                .border(0.75.dp, tokens.hairline, avatarShape)
+                .clickable { onUserClick(comment.user) },
             contentAlignment = Alignment.Center,
         ) {
             if (comment.user.avatarUrl.isNotBlank()) {
@@ -516,7 +554,9 @@ private fun SubCommentItemRow(
                             color = tokens.inkPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .clickable { onUserClick(comment.user) },
                         )
                         if (showAuthorBadge) {
                             FolioAuthorBadgePill()
@@ -569,7 +609,10 @@ private fun SubCommentItemRow(
                     links = comment.links,
                     style = MaterialTheme.typography.bodyMedium,
                     color = tokens.inkPrimary,
+                    onLinkClick = onLinkClick,
                     onImageLinkClick = onOpenPic,
+                    onMentionClick = onMentionClick,
+                    onTopicClick = onTopicClick,
                 )
             }
             comment.picItem?.let { pic ->
@@ -889,65 +932,25 @@ fun LongImagePreviewDialog(
 fun CommentComposerSheet(
     replyTo: WeiboComment?,
     isSubmitting: Boolean,
-    onSubmit: (String) -> Unit,
+    onSubmit: (text: String, alsoRepost: Boolean) -> Unit,
     onOpenFullComposer: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
-    var text by remember(replyTo?.id) { mutableStateOf("") }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = if (replyTo == null) "发表评论" else "回复 @${replyTo.user.screenName}",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-            )
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                placeholder = { Text("友善评论，表达观点...") },
-                minLines = 3,
-                maxLines = 6,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (onOpenFullComposer != null) {
-                    TextButton(
-                        onClick = {
-                            onDismiss()
-                            onOpenFullComposer(text)
-                        },
-                    ) {
-                        Text("带图 / 高级编辑")
-                    }
-                } else {
-                    Spacer(Modifier.width(1.dp))
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onDismiss) { Text("取消") }
-                    Spacer(Modifier.width(8.dp))
-                    Button(
-                        onClick = { onSubmit(text) },
-                        enabled = !isSubmitting && text.isNotBlank(),
-                    ) {
-                        Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (isSubmitting) "发送中..." else "发送")
-                    }
-                }
-            }
-        }
-    }
+    InlineComposerModalSheet(
+        title = if (replyTo == null) "发表评论" else "回复 @${replyTo.user.screenName}",
+        placeholder = if (replyTo == null) "友善评论，表达观点…" else "写下你的回复…",
+        submitLabel = if (isSubmitting) "发送中" else "发送",
+        allowEmptySubmit = false,
+        alsoToggleLabel = "同时转发",
+        quoteAuthor = replyTo?.user?.screenName,
+        quoteSnippet = replyTo?.textPlain,
+        initialText = "",
+        isSubmitting = isSubmitting,
+        fullComposerDescription = "带图 / 高级编辑",
+        onSubmit = onSubmit,
+        onOpenFullComposer = onOpenFullComposer,
+        onDismiss = onDismiss,
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1059,55 +1062,304 @@ fun RepostComposerSheet(
     authorName: String,
     initialText: String = "",
     isSubmitting: Boolean,
-    onSubmitRepost: (String) -> Unit,
+    onSubmitRepost: (text: String, alsoComment: Boolean) -> Unit,
     onOpenFullComposer: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
-    var text by remember(initialText) { mutableStateOf(initialText) }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    InlineComposerModalSheet(
+        title = "转发 @$authorName",
+        placeholder = "说说转发理由（留空直接转发）…",
+        submitLabel = if (isSubmitting) "转发中" else "转发",
+        allowEmptySubmit = true,
+        alsoToggleLabel = "同时评论",
+        quoteAuthor = null,
+        quoteSnippet = null,
+        initialText = initialText,
+        isSubmitting = isSubmitting,
+        fullComposerDescription = "带图 / 定时转发",
+        onSubmit = onSubmitRepost,
+        onOpenFullComposer = onOpenFullComposer,
+        onDismiss = onDismiss,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun InlineComposerModalSheet(
+    title: String,
+    placeholder: String,
+    submitLabel: String,
+    allowEmptySubmit: Boolean,
+    alsoToggleLabel: String,
+    quoteAuthor: String?,
+    quoteSnippet: String?,
+    initialText: String,
+    isSubmitting: Boolean,
+    fullComposerDescription: String,
+    onSubmit: (text: String, alsoFlag: Boolean) -> Unit,
+    onOpenFullComposer: ((String) -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    val tokens = FolioDesign.tokens
+    val haptics = rememberFolioHaptics()
+    val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    var text by remember(title, initialText) { mutableStateOf(initialText) }
+    var alsoChecked by remember(title) { mutableStateOf(false) }
+    var showEmojiPanel by remember { mutableStateOf(false) }
+    val emojiEntries = remember {
+        WeiboEmojiRegistry.flattenedEntries()
+    }
+
+    LaunchedEffect(Unit) {
+        delay(120)
+        focusRequester.requestFocus()
+        keyboardController?.show()
+    }
+
+    val canSubmit = !isSubmitting && (allowEmptySubmit || text.isNotBlank())
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = tokens.canvas,
+        scrimColor = tokens.scrim,
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        dragHandle = { FolioSheetHandle() },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = tokens.gutter)
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("转发 @$authorName 的微博", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                placeholder = { Text("说说分享理由（留空则直接转发）") },
-                minLines = 3,
-                maxLines = 5,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            // Minimalist header: title + right solid Send/Repost pill (no redundant Cancel text button)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (onOpenFullComposer != null) {
-                    TextButton(
-                        onClick = {
-                            onDismiss()
-                            onOpenFullComposer(text)
-                        },
-                    ) {
-                        Text("带图 / 定时转发")
-                    }
-                } else {
-                    Spacer(Modifier.width(1.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = tokens.inkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 10.dp),
+                )
+                Box(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .clip(CircleShape)
+                        .background(if (canSubmit) tokens.accent else tokens.surface)
+                        .clickable(enabled = canSubmit) {
+                            haptics.confirm()
+                            onSubmit(text, alsoChecked)
+                        }
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = submitLabel,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (canSubmit) Color.White else tokens.inkSecondary.copy(alpha = 0.55f),
+                    )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onDismiss) { Text("取消") }
-                    Spacer(Modifier.width(8.dp))
-                    Button(
-                        onClick = { onSubmitRepost(text) },
-                        enabled = !isSubmitting,
+            }
+
+            // Optional 2-line quote preview when replying to a comment
+            if (!quoteAuthor.isNullOrBlank() && !quoteSnippet.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .folioRecessedWell(shape = RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = buildAnnotatedString {
+                            pushStyle(SpanStyle(color = tokens.searchBlue, fontWeight = FontWeight.Medium))
+                            append("@$quoteAuthor：")
+                            pop()
+                            append(quoteSnippet)
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.inkSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            // Flat 14dp recessed input well
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .folioRecessedWell(shape = RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            ) {
+                if (text.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                        color = tokens.inkSecondary.copy(alpha = 0.72f),
+                    )
+                }
+                BasicTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    minLines = 3,
+                    maxLines = 6,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 15.sp,
+                        lineHeight = 22.sp,
+                        color = tokens.inkPrimary,
+                    ),
+                    cursorBrush = SolidColor(tokens.accent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { focusState ->
+                            if (focusState.isFocused && showEmojiPanel) {
+                                showEmojiPanel = false
+                            }
+                        },
+                )
+            }
+
+            // Compact action strip: Emoji / Image / @ / Also-toggle pill / tnum count
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    IconButton(
+                        onClick = {
+                            haptics.tick()
+                            val next = !showEmojiPanel
+                            showEmojiPanel = next
+                            if (next) {
+                                keyboardController?.hide()
+                            } else {
+                                focusRequester.requestFocus()
+                                keyboardController?.show()
+                            }
+                        },
+                        modifier = Modifier.size(34.dp),
                     ) {
-                        Text(if (isSubmitting) "转发中..." else "确认转发")
+                        Icon(
+                            imageVector = Icons.Rounded.EmojiEmotions,
+                            contentDescription = "表情",
+                            tint = if (showEmojiPanel) tokens.accent else tokens.inkPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
+                    if (onOpenFullComposer != null) {
+                        IconButton(
+                            onClick = {
+                                haptics.tick()
+                                val draft = text
+                                onDismiss()
+                                onOpenFullComposer(draft)
+                            },
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoLibrary,
+                                contentDescription = fullComposerDescription,
+                                tint = tokens.inkPrimary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            haptics.tick()
+                            text += "@"
+                            showEmojiPanel = false
+                            focusRequester.requestFocus()
+                            keyboardController?.show()
+                        },
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AlternateEmail,
+                            contentDescription = "提及用户",
+                            tint = tokens.inkPrimary,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .height(28.dp)
+                            .clip(CircleShape)
+                            .background(tokens.surface)
+                            .border(
+                                width = 0.75.dp,
+                                color = if (alsoChecked) tokens.accent.copy(alpha = 0.45f) else tokens.hairline,
+                                shape = CircleShape,
+                            )
+                            .clickable {
+                                haptics.tick()
+                                alsoChecked = !alsoChecked
+                            }
+                            .padding(horizontal = 10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .background(if (alsoChecked) tokens.accent else Color.Transparent)
+                                .border(
+                                    width = 1.4.dp,
+                                    color = if (alsoChecked) tokens.accent else tokens.hairlineStrong,
+                                    shape = CircleShape,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (alsoChecked) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(10.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = alsoToggleLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (alsoChecked) tokens.inkPrimary else tokens.inkSecondary,
+                        )
+                    }
+                }
+                Text(
+                    text = "${text.length}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = tokens.inkSecondary,
+                )
+            }
+
+            // Inline 4x7 horizontally paged offline emoji picker
+            AnimatedVisibility(visible = showEmojiPanel) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    FolioHairlineDivider()
+                    FolioPagedEmojiPicker(
+                        entries = emojiEntries,
+                        onEmojiClick = { phrase -> text += phrase },
+                    )
                 }
             }
         }

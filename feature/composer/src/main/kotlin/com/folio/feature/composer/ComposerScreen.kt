@@ -7,8 +7,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,46 +25,39 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AlternateEmail
-import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EmojiEmotions
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Mood
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.InputChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -73,28 +67,42 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import com.folio.core.ui.FolioDesign
+import com.folio.core.ui.FolioHairlineDivider
+import com.folio.core.ui.FolioTactilePillButton
+import com.folio.core.ui.folioRecessedWell
+import com.folio.core.ui.rememberFolioHaptics
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ComposerScreen(
     viewModel: ComposerViewModel,
     onDismiss: (resultMessage: String?) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val tokens = FolioDesign.tokens
+    val readingStyle = FolioDesign.readingStyle
+    val haptics = rememberFolioHaptics()
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val snackbarHostState = remember { SnackbarHostState() }
     var accountMenuExpanded by remember { mutableStateOf(false) }
+    var showMoreOptionsSheet by remember { mutableStateOf(false) }
 
     val mediaPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = ComposerLogic.MAX_MEDIA_COUNT),
@@ -160,6 +168,12 @@ fun ComposerScreen(
         }
     }
 
+    LaunchedEffect(state.showEmojiPanel) {
+        if (state.showEmojiPanel) {
+            keyboardController?.hide()
+        }
+    }
+
     BackHandler(enabled = state.editingMediaItem == null) {
         if (state.showEmojiPanel) {
             viewModel.closeEmojiPanel()
@@ -168,106 +182,179 @@ fun ComposerScreen(
         }
     }
 
+    val canSend = !state.isSubmitting && !state.isImportingMedia && (
+        state.composerType == ComposerType.REPOST ||
+            state.textFieldValue.text.isNotBlank() ||
+            state.mediaItems.isNotEmpty()
+        )
+    val charCount = state.textFieldValue.text.length
+
     Scaffold(
+        containerColor = tokens.canvas,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
-            TopAppBar(
-                navigationIcon = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(tokens.canvas)
+                    .statusBarsPadding(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .padding(start = 6.dp, end = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     IconButton(onClick = viewModel::requestClose) {
-                        Icon(Icons.Rounded.Close, contentDescription = "关闭")
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "关闭",
+                            tint = tokens.inkPrimary,
+                        )
                     }
-                },
-                title = {
-                    Column {
+
+                    // Center title + compact switchable account pill
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
                         Text(
                             text = state.composerType.label,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = tokens.inkPrimary,
+                            maxLines = 1,
                         )
                         Box {
+                            val acc = state.selectedAccount
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable(enabled = state.accounts.size > 1) { accountMenuExpanded = true },
+                                    .clip(CircleShape)
+                                    .background(tokens.surface)
+                                    .border(0.75.dp, tokens.hairline, CircleShape)
+                                    .clickable(enabled = state.accounts.size > 1) {
+                                        haptics.tick()
+                                        accountMenuExpanded = true
+                                    }
+                                    .padding(start = if (acc?.avatarUrl?.isNotBlank() == true) 3.dp else 8.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
                             ) {
-                                val acc = state.selectedAccount
                                 if (acc != null && acc.avatarUrl.isNotBlank()) {
                                     AsyncImage(
                                         model = acc.avatarUrl,
                                         contentDescription = acc.screenName,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
-                                            .size(16.dp)
+                                            .size(15.dp)
                                             .clip(CircleShape),
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
                                 }
                                 Text(
                                     text = acc?.screenName ?: "未登录账号",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.inkSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 120.dp),
                                 )
                                 if (state.accounts.size > 1) {
                                     Icon(
-                                        imageVector = Icons.Rounded.ArrowDropDown,
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
                                         contentDescription = "切换发博账号",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp),
+                                        tint = tokens.inkSecondary,
+                                        modifier = Modifier.size(13.dp),
                                     )
                                 }
                             }
                             DropdownMenu(
                                 expanded = accountMenuExpanded,
                                 onDismissRequest = { accountMenuExpanded = false },
+                                shape = RoundedCornerShape(16.dp),
+                                containerColor = tokens.glassPopover,
                             ) {
-                                state.accounts.forEach { acc ->
+                                state.accounts.forEach { option ->
+                                    val selected = option.uid == state.selectedAccountUid
                                     DropdownMenuItem(
                                         text = {
-                                            Text(
-                                                text = if (acc.uid == state.selectedAccountUid) "✓ ${acc.screenName}" else acc.screenName,
-                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = option.screenName,
+                                                    style = MaterialTheme.typography.bodySmall.copy(
+                                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    ),
+                                                    color = tokens.inkPrimary,
+                                                )
+                                                if (selected) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(6.dp)
+                                                            .clip(CircleShape)
+                                                            .background(tokens.accent),
+                                                    )
+                                                }
+                                            }
                                         },
                                         onClick = {
+                                            haptics.tick()
                                             accountMenuExpanded = false
-                                            viewModel.selectAccount(acc.uid)
+                                            viewModel.selectAccount(option.uid)
                                         },
                                     )
                                 }
                             }
                         }
                     }
-                },
-                actions = {
-                    IconButton(onClick = { viewModel.setScheduleDialogVisible(true) }) {
+
+                    IconButton(
+                        onClick = {
+                            haptics.tick()
+                            viewModel.setScheduleDialogVisible(true)
+                        },
+                        modifier = Modifier.size(36.dp),
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Schedule,
                             contentDescription = "定时发送",
-                            tint = if (state.scheduledAt != null) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            tint = if (state.scheduledAt != null) tokens.searchBlue else tokens.inkSecondary,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
-                    Button(
-                        enabled = !state.isSubmitting && !state.isImportingMedia,
-                        onClick = ::triggerPublishWithPermissionCheck,
-                        modifier = Modifier.padding(end = 8.dp),
+
+                    // 32dp solid pill Send button (gallery accent when active)
+                    Box(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(CircleShape)
+                            .background(if (canSend) tokens.accent else tokens.surface)
+                            .clickable(enabled = canSend) {
+                                haptics.confirm()
+                                triggerPublishWithPermissionCheck()
+                            }
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(if (state.scheduledAt != null) "定时" else "发送")
+                        Text(
+                            text = if (state.scheduledAt != null) "定时" else "发送",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (canSend) Color.White else tokens.inkSecondary.copy(alpha = 0.55f),
+                        )
                     }
-                },
-            )
+                }
+                FolioHairlineDivider()
+            }
         },
         bottomBar = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(tokens.canvas)
                     .navigationBarsPadding()
                     .imePadding(),
             ) {
@@ -282,45 +369,68 @@ fun ComposerScreen(
                         onClose = viewModel::closeEmojiPanel,
                     )
                 }
-                HorizontalDivider()
+                FolioHairlineDivider()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .height(48.dp)
+                        .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    IconButton(onClick = ::launchMediaPicker) {
-                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = "选择图片/视频")
+                    IconButton(onClick = { haptics.tick(); launchMediaPicker() }, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.PhotoLibrary,
+                            contentDescription = "选择图片/视频",
+                            tint = tokens.inkPrimary,
+                            modifier = Modifier.size(21.dp),
+                        )
                     }
-                    IconButton(onClick = viewModel::toggleEmojiPanel) {
+                    IconButton(onClick = { haptics.tick(); viewModel.toggleEmojiPanel() }, modifier = Modifier.size(40.dp)) {
                         Icon(
                             imageVector = Icons.Rounded.EmojiEmotions,
                             contentDescription = "表情",
-                            tint = if (state.showEmojiPanel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (state.showEmojiPanel) tokens.accent else tokens.inkPrimary,
+                            modifier = Modifier.size(21.dp),
                         )
                     }
-                    IconButton(onClick = viewModel::openMentionSheet) {
-                        Icon(Icons.Rounded.AlternateEmail, contentDescription = "@好友")
+                    IconButton(onClick = { haptics.tick(); viewModel.openMentionSheet() }, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.AlternateEmail,
+                            contentDescription = "@好友",
+                            tint = tokens.inkPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
-                    IconButton(onClick = viewModel::openTopicSheet) {
-                        Icon(Icons.Rounded.Tag, contentDescription = "插入话题")
+                    IconButton(onClick = { haptics.tick(); viewModel.openTopicSheet() }, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tag,
+                            contentDescription = "插入话题",
+                            tint = tokens.inkPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                     if (state.composerType == ComposerType.ORIGINAL) {
-                        IconButton(onClick = { viewModel.setTailDialogVisible(true) }) {
-                            Icon(Icons.Rounded.Mood, contentDescription = "小尾巴")
-                        }
-                        IconButton(onClick = { viewModel.setArticleDialogVisible(true) }) {
-                            Icon(Icons.Rounded.Link, contentDescription = "长文章外链")
+                        IconButton(
+                            onClick = {
+                                haptics.tick()
+                                showMoreOptionsSheet = true
+                            },
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreHoriz,
+                                contentDescription = "更多选项",
+                                tint = tokens.inkSecondary,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                     }
                     Spacer(modifier = Modifier.weight(1f))
-                    val charCount = state.textFieldValue.text.length
                     Text(
-                        text = if (charCount > 140) "$charCount 字（长文本）" else "$charCount 字",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (charCount > 140) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = if (charCount > 140) "$charCount · 长文本" else "$charCount",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = if (charCount > 140) tokens.searchBlue else tokens.inkSecondary,
                         modifier = Modifier.padding(end = 10.dp),
                     )
                 }
@@ -330,198 +440,327 @@ fun ComposerScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(tokens.canvas)
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = tokens.gutter, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (state.isImportingMedia) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                LinearProgressIndicator(
+                    color = tokens.accent,
+                    trackColor = tokens.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .clip(CircleShape),
+                )
             }
 
             // Target quote preview when reposting / commenting / replying
             if (state.composerType != ComposerType.ORIGINAL && !state.targetSnippet.isNullOrBlank()) {
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth(),
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .folioRecessedWell(shape = RoundedCornerShape(14.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    if (!state.targetAuthorName.isNullOrBlank()) {
+                        Text(
+                            text = "@${state.targetAuthorName}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = tokens.searchBlue,
+                        )
+                    }
+                    Text(
+                        text = state.targetSnippet.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        color = tokens.inkSecondary,
+                    )
+                    val checked = state.repostCommentMode > 0
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                haptics.tick()
+                                viewModel.setRepostCommentMode(if (checked) 0 else 1)
+                            }
+                            .padding(vertical = 2.dp),
                     ) {
-                        if (!state.targetAuthorName.isNullOrBlank()) {
-                            Text(
-                                text = "@${state.targetAuthorName}",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(if (checked) tokens.accent else Color.Transparent)
+                                .border(
+                                    width = 1.5.dp,
+                                    color = if (checked) tokens.accent else tokens.hairlineStrong,
+                                    shape = CircleShape,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (checked) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                            }
                         }
                         Text(
-                            text = state.targetSnippet.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable {
-                                viewModel.setRepostCommentMode(if (state.repostCommentMode == 0) 1 else 0)
+                            text = if (state.composerType == ComposerType.REPOST) {
+                                "同时评论给原作者"
+                            } else {
+                                "同时转发到我的微博"
                             },
-                        ) {
-                            Checkbox(
-                                checked = state.repostCommentMode > 0,
-                                onCheckedChange = { checked ->
-                                    viewModel.setRepostCommentMode(if (checked) 1 else 0)
-                                },
-                            )
-                            Text(
-                                text = if (state.composerType == ComposerType.REPOST) {
-                                    "同时评论给原作者"
-                                } else {
-                                    "同时转发到我的微博"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.inkPrimary,
+                        )
                     }
                 }
             }
 
-            // Main text input
-            OutlinedTextField(
-                value = state.textFieldValue,
-                onValueChange = viewModel::updateText,
-                placeholder = {
-                    Text(
-                        when (state.composerType) {
-                            ComposerType.ORIGINAL -> "分享新鲜事…（支持长文本、18 图/混排长按拖拽排序）"
-                            ComposerType.REPOST -> "说说转发理由（留空默认转发微博）…"
-                            ComposerType.COMMENT -> "写下你的评论（可配 1 张图片）…"
-                            ComposerType.REPLY_COMMENT -> "回复 @${state.targetAuthorName.orEmpty()}…"
-                        },
-                    )
-                },
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Color.Transparent,
-                    unfocusedBorderColor = Color.Transparent,
-                ),
+            // Borderless immersive text input
+            val bodySize = readingStyle.statusFontSizeSp.sp
+            val lineHeight = (readingStyle.statusFontSizeSp * readingStyle.lineHeightMultiplier).sp
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 140.dp),
-            )
-
-            // Meta chips row: Visibility / Schedule / Tail / Article URL
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .heightIn(min = 128.dp),
             ) {
-                if (state.composerType == ComposerType.ORIGINAL) {
-                    val visLabel = if (state.visibility == VisibilityOption.GROUP && !state.visibilityGroupTitle.isNullOrBlank()) {
-                        "分组: ${state.visibilityGroupTitle}"
-                    } else {
-                        state.visibility.label
-                    }
-                    AssistChip(
-                        onClick = { viewModel.setVisibilitySheetVisible(true) },
-                        leadingIcon = {
+                if (state.textFieldValue.text.isEmpty()) {
+                    Text(
+                        text = when (state.composerType) {
+                            ComposerType.ORIGINAL -> "分享新鲜事…"
+                            ComposerType.REPOST -> "说说转发理由（留空直接转发）…"
+                            ComposerType.COMMENT -> "写下你的评论…"
+                            ComposerType.REPLY_COMMENT -> "回复 @${state.targetAuthorName.orEmpty()}…"
+                        },
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = bodySize,
+                            lineHeight = lineHeight,
+                        ),
+                        color = tokens.inkSecondary.copy(alpha = 0.72f),
+                    )
+                }
+                BasicTextField(
+                    value = state.textFieldValue,
+                    onValueChange = viewModel::updateText,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = bodySize,
+                        lineHeight = lineHeight,
+                        color = tokens.inkPrimary,
+                    ),
+                    cursorBrush = SolidColor(tokens.accent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 128.dp)
+                        .onFocusChanged { focusState ->
+                            if (focusState.isFocused && state.showEmojiPanel) {
+                                viewModel.closeEmojiPanel()
+                            }
+                        },
+                )
+            }
+
+            // Minimal pill meta chips row
+            val showAnyMetaChip = state.composerType == ComposerType.ORIGINAL ||
+                state.scheduledAt != null ||
+                state.tailText.isNotBlank() ||
+                !state.articleUrl.isNullOrBlank()
+            if (showAnyMetaChip) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (state.composerType == ComposerType.ORIGINAL) {
+                        val visLabel = if (state.visibility == VisibilityOption.GROUP && !state.visibilityGroupTitle.isNullOrBlank()) {
+                            "分组 · ${state.visibilityGroupTitle}"
+                        } else {
+                            state.visibility.label
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier
+                                .height(28.dp)
+                                .clip(CircleShape)
+                                .background(tokens.surface)
+                                .border(0.75.dp, tokens.hairline, CircleShape)
+                                .clickable {
+                                    haptics.tick()
+                                    viewModel.setVisibilitySheetVisible(true)
+                                }
+                                .padding(horizontal = 10.dp),
+                        ) {
                             Icon(
                                 imageVector = if (state.visibility == VisibilityOption.PUBLIC) Icons.Rounded.Public else Icons.Rounded.Lock,
                                 contentDescription = null,
-                                modifier = Modifier.size(16.dp),
+                                tint = tokens.inkSecondary,
+                                modifier = Modifier.size(13.dp),
                             )
-                        },
-                        label = { Text(visLabel) },
-                    )
-                }
+                            Text(
+                                text = visLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = tokens.inkPrimary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
 
-                state.scheduledAt?.let { ts ->
-                    val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
-                    InputChip(
-                        selected = true,
-                        onClick = { viewModel.setScheduleDialogVisible(true) },
-                        leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        trailingIcon = {
+                    state.scheduledAt?.let { ts ->
+                        val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .height(28.dp)
+                                .clip(CircleShape)
+                                .background(tokens.searchBlue.copy(alpha = 0.10f))
+                                .clickable {
+                                    haptics.tick()
+                                    viewModel.setScheduleDialogVisible(true)
+                                }
+                                .padding(start = 10.dp, end = 6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = tokens.searchBlue,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = fmt.format(Date(ts)),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = tokens.searchBlue,
+                            )
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "取消定时",
+                                tint = tokens.searchBlue,
                                 modifier = Modifier
-                                    .size(16.dp)
+                                    .size(14.dp)
                                     .clickable { viewModel.updateScheduledAt(null) },
                             )
-                        },
-                        label = { Text("定时 ${fmt.format(Date(ts))}") },
-                    )
-                }
+                        }
+                    }
 
-                if (state.tailText.isNotBlank()) {
-                    InputChip(
-                        selected = false,
-                        onClick = { viewModel.setTailDialogVisible(true) },
-                        label = { Text("尾巴: ${state.tailText}") },
-                        trailingIcon = {
+                    if (state.tailText.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .height(28.dp)
+                                .clip(CircleShape)
+                                .background(tokens.surface)
+                                .border(0.75.dp, tokens.hairline, CircleShape)
+                                .clickable { viewModel.setTailDialogVisible(true) }
+                                .padding(start = 10.dp, end = 6.dp),
+                        ) {
+                            Text(
+                                text = "尾巴：${state.tailText}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "移除小尾巴",
+                                tint = tokens.inkSecondary,
                                 modifier = Modifier
-                                    .size(16.dp)
+                                    .size(14.dp)
                                     .clickable { viewModel.updateTail("", false) },
                             )
-                        },
-                    )
-                }
+                        }
+                    }
 
-                if (!state.articleUrl.isNullOrBlank()) {
-                    InputChip(
-                        selected = false,
-                        onClick = { viewModel.setArticleDialogVisible(true) },
-                        leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("外链卡片", maxLines = 1) },
-                        trailingIcon = {
+                    if (!state.articleUrl.isNullOrBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .height(28.dp)
+                                .clip(CircleShape)
+                                .background(tokens.surface)
+                                .border(0.75.dp, tokens.hairline, CircleShape)
+                                .clickable { viewModel.setArticleDialogVisible(true) }
+                                .padding(start = 10.dp, end = 6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Link,
+                                contentDescription = null,
+                                tint = tokens.inkSecondary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "外链卡片",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.inkSecondary,
+                                maxLines = 1,
+                            )
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "移除外链",
+                                tint = tokens.inkSecondary,
                                 modifier = Modifier
-                                    .size(16.dp)
+                                    .size(14.dp)
                                     .clickable { viewModel.updateArticleUrl(null) },
                             )
-                        },
-                    )
+                        }
+                    }
                 }
             }
 
-            // Draggable 18-media grid
+            // Draggable 18-media grid with WeChat-style live reordering
             if (state.mediaItems.isNotEmpty() || state.composerType == ComposerType.ORIGINAL) {
                 val hasVideo = state.mediaItems.any { it.type == ComposerMediaType.VIDEO }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DraggableMediaGrid(
+                        items = state.mediaItems,
+                        maxCount = state.maxMediaLimit,
+                        onMoveItem = viewModel::moveMediaItem,
+                        onRemoveItem = viewModel::removeMediaItem,
+                        onEditItem = viewModel::openMediaEditor,
+                        onAddClick = ::launchMediaPicker,
+                    )
                     Text(
                         text = when {
-                            state.mediaItems.isEmpty() -> "最多 18 张图片/GIF，或单独 1 个视频（网页接口暂不支持图+视频混发）"
-                            hasVideo -> "已选 1 个视频，后台将自动分片上传并生成封面"
-                            else -> "长按拖拽松手换序 · 点击静态图裁切涂鸦（${state.mediaItems.size}/${state.maxMediaLimit}）"
+                            state.mediaItems.isEmpty() -> if (state.composerType == ComposerType.ORIGINAL) {
+                                "最多 18 张图片/GIF，或单独 1 个视频"
+                            } else {
+                                "可选配 1 张图片"
+                            }
+                            hasVideo -> "已选 1 个视频 · 后台自动分片上传"
+                            else -> "${state.mediaItems.size} / ${state.maxMediaLimit} · 长按拖拽排序"
                         },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = tokens.inkSecondary,
                     )
                 }
-                DraggableMediaGrid(
-                    items = state.mediaItems,
-                    maxCount = state.maxMediaLimit,
-                    onMoveItem = viewModel::moveMediaItem,
-                    onRemoveItem = viewModel::removeMediaItem,
-                    onEditItem = viewModel::openMediaEditor,
-                    onAddClick = ::launchMediaPicker,
-                )
             }
 
             Spacer(modifier = Modifier.height(24.dp))
         }
+    }
+
+    if (showMoreOptionsSheet) {
+        ComposerMoreOptionsSheet(
+            tailText = state.tailText,
+            articleUrl = state.articleUrl,
+            onOpenTail = { viewModel.setTailDialogVisible(true) },
+            onOpenArticle = { viewModel.setArticleDialogVisible(true) },
+            onDismiss = { showMoreOptionsSheet = false },
+        )
     }
 
     if (state.showMentionSheet) {
@@ -603,28 +842,52 @@ fun ComposerScreen(
     if (state.showDiscardDialog) {
         AlertDialog(
             onDismissRequest = viewModel::dismissDiscardDialog,
-            title = { Text("保存草稿？") },
-            text = { Text("当前编辑的内容尚未发送，是否保存到草稿箱以便稍后继续或重试？") },
+            containerColor = tokens.canvas,
+            titleContentColor = tokens.inkPrimary,
+            textContentColor = tokens.inkSecondary,
+            title = {
+                Text(
+                    text = "保存草稿？",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                )
+            },
+            text = { Text("当前编辑内容尚未发送，是否保存到草稿箱以便稍后继续？") },
             confirmButton = {
-                Button(onClick = viewModel::saveDraftAndExit) {
-                    Text("保存草稿")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .height(36.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                haptics.tick()
+                                viewModel.discardAndExit()
+                            }
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "放弃",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = tokens.semanticRed,
+                        )
+                    }
+                    FolioTactilePillButton(
+                        text = "保存草稿",
+                        accent = true,
+                        height = 36.dp,
+                        onClick = viewModel::saveDraftAndExit,
+                    )
                 }
             },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = viewModel::discardAndExit) {
-                        Text("放弃", color = MaterialTheme.colorScheme.error)
-                    }
-                    TextButton(onClick = viewModel::dismissDiscardDialog) {
-                        Text("继续编辑")
-                    }
-                }
-            },
+            dismissButton = null,
         )
     }
 
     state.editingMediaItem?.let { editing ->
-        Surface(modifier = Modifier.fillMaxSize()) {
+        Surface(color = tokens.canvas, modifier = Modifier.fillMaxSize()) {
             ComposerImageEditorScreen(
                 item = editing,
                 onSave = viewModel::replaceEditedMediaItem,

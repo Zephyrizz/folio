@@ -855,4 +855,187 @@ class WeiboM2ParserTest {
         val unfilteredPage = WeiboJsonParser.parseTimelinePage(root, excludeUserActivity = false)
         assertEquals(5, unfilteredPage.statuses.size)
     }
+
+    @Test
+    fun `parseTimelinePage filters promoted ads and recommendation cards while preserving cursor`() {
+        val jsonText = """
+            {
+              "ok": 1,
+              "statuses": [
+                {
+                  "idstr": "2001",
+                  "mid": "2001",
+                  "text_raw": "带promotion字段的广告",
+                  "promotion": { "type": "ad" },
+                  "user": { "idstr": "1", "screen_name": "广告主A" }
+                },
+                {
+                  "idstr": "2002",
+                  "mid": "2002",
+                  "text_raw": "带promotion_info的推荐",
+                  "promotion_info": { "display_text": "推荐内容" },
+                  "user": { "idstr": "2", "screen_name": "广告主B" }
+                },
+                {
+                  "idstr": "2003",
+                  "mid": "2003",
+                  "text_raw": "ad_state大于0",
+                  "ad_state": 1,
+                  "user": { "idstr": "3", "screen_name": "广告主C" }
+                },
+                {
+                  "idstr": "2004",
+                  "mid": "2004",
+                  "text_raw": "isAd为true",
+                  "isAd": true,
+                  "user": { "idstr": "4", "screen_name": "广告主D" }
+                },
+                {
+                  "idstr": "2005",
+                  "mid": "2005",
+                  "text_raw": "is_ad为1",
+                  "is_ad": 1,
+                  "user": { "idstr": "5", "screen_name": "广告主E" }
+                },
+                {
+                  "idstr": "2006",
+                  "mid": "2006",
+                  "text_raw": "readtimetype广告",
+                  "readtimetype": "adMblog",
+                  "user": { "idstr": "6", "screen_name": "广告主F" }
+                },
+                {
+                  "idstr": "2007",
+                  "mid": "2007",
+                  "text_raw": "mblogtype等于1",
+                  "mblogtype": 1,
+                  "user": { "idstr": "7", "screen_name": "广告主G" }
+                },
+                {
+                  "idstr": "2008",
+                  "mid": "2008",
+                  "text_raw": "mark包含广告标记",
+                  "mark": "1_mark_ad_123",
+                  "user": { "idstr": "8", "screen_name": "广告主H" }
+                },
+                {
+                  "idstr": "2009",
+                  "mid": "2009",
+                  "text_raw": "标题热门内容",
+                  "title": { "text": "热门内容" },
+                  "user": { "idstr": "9", "screen_name": "推荐号" }
+                },
+                {
+                  "idstr": "2010",
+                  "mid": "2010",
+                  "text_raw": "标题广告",
+                  "title": { "text": "广告" },
+                  "user": { "idstr": "10", "screen_name": "广告主I" }
+                },
+                {
+                  "idstr": "2011",
+                  "mid": "2011",
+                  "text_raw": "标题推荐",
+                  "title": { "text": "推荐" },
+                  "user": { "idstr": "11", "screen_name": "推荐号B" }
+                },
+                {
+                  "idstr": "2012",
+                  "mid": "2012",
+                  "text_raw": "普通微博",
+                  "mblogtype": 0,
+                  "user": { "idstr": "12", "screen_name": "好友A" }
+                },
+                {
+                  "idstr": "2013",
+                  "mid": "2013",
+                  "text_raw": "置顶微博",
+                  "mblogtype": 2,
+                  "title": { "text": "置顶" },
+                  "user": { "idstr": "13", "screen_name": "好友B" }
+                },
+                {
+                  "idstr": "2014",
+                  "mid": "2014",
+                  "text_raw": "已编辑微博",
+                  "title": { "text": "已编辑" },
+                  "edit_count": 1,
+                  "user": { "idstr": "14", "screen_name": "好友C" }
+                },
+                {
+                  "idstr": "2015",
+                  "mid": "2015",
+                  "text_raw": "is_ad为true",
+                  "is_ad": true,
+                  "user": { "idstr": "15", "screen_name": "广告主J" }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val root = Json.parseToJsonElement(jsonText).jsonObject
+        val filteredPage = WeiboJsonParser.parseTimelinePage(root, excludePromotedOrAd = true)
+        assertEquals(listOf("2012", "2013", "2014"), filteredPage.statuses.map { it.mid })
+        assertEquals("2015", filteredPage.nextMaxId)
+        assertTrue(filteredPage.hasMore)
+
+        val unfilteredPage = WeiboJsonParser.parseTimelinePage(root, excludePromotedOrAd = false)
+        assertEquals(15, unfilteredPage.statuses.size)
+    }
+
+    @Test
+    fun `parseTimelinePage filters unfollowed authors except self null and reposts`() {
+        val jsonText = """
+            {
+              "ok": 1,
+              "statuses": [
+                {
+                  "idstr": "3001",
+                  "mid": "3001",
+                  "text_raw": "未关注的陌生人微博",
+                  "user": { "idstr": "101", "screen_name": "陌生人", "following": false }
+                },
+                {
+                  "idstr": "3002",
+                  "mid": "3002",
+                  "text_raw": "已关注好友微博",
+                  "user": { "idstr": "102", "screen_name": "好友", "following": true }
+                },
+                {
+                  "idstr": "3003",
+                  "mid": "3003",
+                  "text_raw": "自己发的微博",
+                  "user": { "idstr": "999", "screen_name": "我自己", "following": false }
+                },
+                {
+                  "idstr": "3004",
+                  "mid": "3004",
+                  "text_raw": "缺少following字段的微博",
+                  "user": { "idstr": "104", "screen_name": "未知关注态" }
+                },
+                {
+                  "idstr": "3005",
+                  "mid": "3005",
+                  "text_raw": "好友转发了未关注人的微博",
+                  "user": { "idstr": "105", "screen_name": "转发好友", "following": true },
+                  "retweeted_status": {
+                    "idstr": "3006",
+                    "mid": "3006",
+                    "text_raw": "原微博内容",
+                    "user": { "idstr": "106", "screen_name": "原博主", "following": false }
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val root = Json.parseToJsonElement(jsonText).jsonObject
+        val filteredPage = WeiboJsonParser.parseTimelinePage(root, excludeUnfollowedForUid = "999")
+        assertEquals(listOf("3002", "3003", "3004", "3005"), filteredPage.statuses.map { it.mid })
+        assertEquals("3005", filteredPage.nextMaxId)
+        assertTrue(filteredPage.hasMore)
+
+        val unfilteredPage = WeiboJsonParser.parseTimelinePage(root, excludeUnfollowedForUid = null)
+        assertEquals(5, unfilteredPage.statuses.size)
+    }
 }

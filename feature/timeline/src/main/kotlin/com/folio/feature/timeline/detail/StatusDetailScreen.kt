@@ -1034,6 +1034,24 @@ fun StatusDetailScreen(
             },
             onCommentLongPress = { target -> activeCommentMenuTarget = target },
             onOpenPic = { pic -> subSheetGallery = listOf(pic) to 0 },
+            onUserClick = { user ->
+                controller.closeSubComments()
+                onOpenUserProfile(user)
+            },
+            onMentionClick = { nick ->
+                controller.closeSubComments()
+                onOpenMention(nick)
+            },
+            onTopicClick = { topic ->
+                controller.closeSubComments()
+                onOpenTopic(topic)
+            },
+            onLinkClick = onOpenLink?.let { openLink ->
+                { url ->
+                    controller.closeSubComments()
+                    openLink(url)
+                }
+            },
             onDismiss = controller::closeSubComments,
         )
     }
@@ -1145,7 +1163,7 @@ fun StatusDetailScreen(
         CommentComposerSheet(
             replyTo = state.commentComposerTarget,
             isSubmitting = state.commentSubmitting,
-            onSubmit = controller::submitComment,
+            onSubmit = { text, alsoRepost -> controller.submitComment(text, alsoRepost = alsoRepost) },
             onOpenFullComposer = { draftText ->
                 onOpenFullCommentComposer(status, state.commentComposerTarget, draftText)
             },
@@ -1158,7 +1176,9 @@ fun StatusDetailScreen(
             authorName = status.user.screenName,
             initialText = state.repostInitialText,
             isSubmitting = state.repostSubmitting,
-            onSubmitRepost = { txt -> controller.submitRepost(txt, isFastRepost = false) },
+            onSubmitRepost = { txt, alsoComment ->
+                controller.submitRepost(txt, isFastRepost = false, alsoComment = alsoComment)
+            },
             onOpenFullComposer = { draftText ->
                 onOpenFullRepostComposer(status, draftText)
             },

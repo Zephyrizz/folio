@@ -206,7 +206,11 @@ class TimelineRepository(
         group: TimelineGroup,
         maxId: String? = null,
     ): NetworkResult<TimelinePageResult> = withContext(Dispatchers.IO) {
-        val result = networkClient.fetchFriendsTimeline(group = group, maxId = maxId)
+        val result = networkClient.fetchFriendsTimeline(
+            group = group,
+            maxId = maxId,
+            currentAccountUid = accountUid,
+        )
         if (result is NetworkResult.Success && maxId == null && !accountUid.isNullOrBlank()) {
             val encoded = runCatching { json.encodeToString(result.data.statuses.take(40)) }.getOrNull()
             if (!encoded.isNullOrBlank()) {

@@ -1,9 +1,9 @@
 package com.folio.feature.composer
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,16 +26,18 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mood
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
@@ -43,22 +45,15 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -69,6 +64,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -85,6 +82,17 @@ import com.folio.core.network.WeiboEmojiCategory
 import com.folio.core.network.WeiboEmojiRegistry
 import com.folio.core.network.WeiboTopicItem
 import com.folio.core.network.WeiboUser
+import com.folio.core.ui.FolioDesign
+import com.folio.core.ui.FolioGroupedCard
+import com.folio.core.ui.FolioGroupedRow
+import com.folio.core.ui.FolioHairlineDivider
+import com.folio.core.ui.FolioPagedEmojiPicker
+import com.folio.core.ui.FolioSheetHandle
+import com.folio.core.ui.FolioSheetHeader
+import com.folio.core.ui.FolioTactilePillButton
+import com.folio.core.ui.folioRaisedSurface
+import com.folio.core.ui.folioRecessedWell
+import com.folio.core.ui.rememberFolioHaptics
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -102,81 +110,110 @@ fun EmojiPickerPanel(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
+    val tokens = FolioDesign.tokens
     val entries = remember(categories) {
         WeiboEmojiRegistry.flattenedEntries(categories)
     }
 
-    Surface(
-        tonalElevation = 2.dp,
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .height(256.dp),
+            .background(tokens.canvas),
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+        FolioHairlineDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(tokens.surface)
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "微博表情",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = tokens.inkPrimary,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    enabled = !isSyncing,
+                    onClick = onRefreshSync,
+                    modifier = Modifier.size(30.dp),
                 ) {
-                    Text("微博表情", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                    val cacheLabel = when {
-                        isSyncing && totalCount > 0 -> "正在缓存 $cachedCount/$totalCount..."
-                        isSyncing -> "正在获取全套表情..."
-                        totalCount > 0 -> "已本地缓存 $cachedCount/$totalCount"
-                        else -> "共 ${entries.size} 个"
-                    }
-                    Text(
-                        text = cacheLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "同步全部官方表情",
+                        tint = if (isSyncing) tokens.inkSecondary.copy(alpha = 0.4f) else tokens.inkSecondary,
+                        modifier = Modifier.size(17.dp),
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        enabled = !isSyncing,
-                        onClick = onRefreshSync,
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "同步全部官方表情", modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Rounded.Close, contentDescription = "关闭表情面板", modifier = Modifier.size(18.dp))
-                    }
+                IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "关闭表情面板",
+                        tint = tokens.inkSecondary,
+                        modifier = Modifier.size(17.dp),
+                    )
                 }
             }
-            HorizontalDivider()
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 46.dp),
-                contentPadding = PaddingValues(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                items(entries, key = { it.phrase }) { entry ->
-                    val localFile = remember(entry.url, cachedCount) {
-                        WeiboEmojiCacheManager.localIconFile(context, entry.url)
-                    }
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onEmojiClick(entry.phrase) }
-                            .padding(vertical = 4.dp),
-                    ) {
-                        AsyncImage(
-                            model = localFile ?: entry.url,
-                            contentDescription = entry.phrase,
-                            modifier = Modifier.size(28.dp),
-                        )
-                    }
-                }
+        }
+        FolioHairlineDivider()
+        FolioPagedEmojiPicker(
+            entries = entries,
+            cacheKeyVersion = cachedCount,
+            onEmojiClick = onEmojiClick,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ComposerMoreOptionsSheet(
+    tailText: String,
+    articleUrl: String?,
+    onOpenTail: () -> Unit,
+    onOpenArticle: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val tokens = FolioDesign.tokens
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = tokens.canvas,
+        scrimColor = tokens.scrim,
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        dragHandle = { FolioSheetHandle() },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = tokens.gutter)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            FolioSheetHeader(title = "更多选项")
+            FolioGroupedCard {
+                FolioGroupedRow(
+                    title = "自定义小尾巴",
+                    trailingText = tailText.ifBlank { "未设置" },
+                    leadingIcon = Icons.Rounded.Mood,
+                    onClick = {
+                        onDismiss()
+                        onOpenTail()
+                    },
+                )
+                FolioGroupedRow(
+                    title = "附带长文章 / 外链",
+                    trailingText = if (!articleUrl.isNullOrBlank()) "已添加" else "未设置",
+                    leadingIcon = Icons.Rounded.Link,
+                    showDivider = false,
+                    onClick = {
+                        onDismiss()
+                        onOpenArticle()
+                    },
+                )
             }
         }
     }
@@ -192,6 +229,9 @@ fun MentionFriendsSheet(
     onManualInput: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val tokens = FolioDesign.tokens
+    val haptics = rememberFolioHaptics()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -219,7 +259,7 @@ fun MentionFriendsSheet(
         var idx = 0
         groupedSections.forEach { (initial, groupUsers) ->
             map[initial] = idx
-            idx += 1 + groupUsers.size // 1 sticky header + users
+            idx += 1 + groupUsers.size
         }
         map
     }
@@ -228,46 +268,71 @@ fun MentionFriendsSheet(
         listOf('↑') + ('A'..'Z').toList() + listOf('#')
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = tokens.canvas,
+        scrimColor = tokens.scrim,
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        dragHandle = { FolioSheetHandle() },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = tokens.gutter)
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "@好友",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = "右侧首字母快速定位",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            FolioSheetHeader(title = "@好友")
 
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                placeholder = { Text("搜索昵称，或直接输入完整昵称") },
-                trailingIcon = {
-                    if (query.isNotBlank()) {
-                        TextButton(onClick = { onManualInput(query.trim()) }) {
-                            Text("插入")
-                        }
+            // 38dp Pill Search Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .clip(CircleShape)
+                    .background(tokens.surface)
+                    .border(0.75.dp, tokens.hairline, CircleShape)
+                    .padding(start = 12.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = tokens.inkSecondary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "搜索或输入完整昵称",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.inkSecondary,
+                        )
                     }
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(color = tokens.inkPrimary),
+                        cursorBrush = SolidColor(tokens.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (query.isNotBlank()) {
+                    TextButton(
+                        onClick = { onManualInput(query.trim()) },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) {
+                        Text("插入", color = tokens.searchBlue, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
 
             Box(
                 modifier = Modifier
@@ -281,19 +346,18 @@ fun MentionFriendsSheet(
                             .height(220.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        CircularProgressIndicator()
+                        CircularProgressIndicator(color = tokens.inkPrimary, strokeWidth = 2.dp)
                     }
-                    filtered.isEmpty() -> Column(
+                    filtered.isEmpty() -> Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                            .padding(vertical = 36.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = errorMessage ?: "未找到匹配好友，可直接点右上角“插入”",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.inkSecondary,
                         )
                     }
                     else -> Row(modifier = Modifier.fillMaxWidth()) {
@@ -307,56 +371,75 @@ fun MentionFriendsSheet(
                                 item(key = "header_$initial") {
                                     Text(
                                         text = initial.toString(),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = tokens.inkSecondary,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            .background(tokens.surface)
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
                                     )
                                 }
                                 items(users, key = { it.uid }) { user ->
-                                    ListItem(
-                                        leadingContent = {
-                                            if (user.avatarUrl.isNotBlank()) {
-                                                AsyncImage(
-                                                    model = user.avatarUrl,
-                                                    contentDescription = user.screenName,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier
-                                                        .size(36.dp)
-                                                        .clip(CircleShape),
-                                                )
-                                            } else {
-                                                Surface(
-                                                    shape = CircleShape,
-                                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                                    modifier = Modifier.size(36.dp),
-                                                ) {
-                                                    Box(contentAlignment = Alignment.Center) {
-                                                        Text(user.screenName.take(1))
-                                                    }
+                                    Column {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    haptics.tick()
+                                                    onSelectFriend(user)
+                                                }
+                                                .padding(vertical = 10.dp, horizontal = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .clip(CircleShape)
+                                                    .background(tokens.surface)
+                                                    .border(0.75.dp, tokens.hairline, CircleShape),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                if (user.avatarUrl.isNotBlank()) {
+                                                    AsyncImage(
+                                                        model = user.avatarUrl,
+                                                        contentDescription = user.screenName,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        text = user.screenName.take(1).ifBlank { "微" },
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        color = tokens.inkPrimary,
+                                                    )
                                                 }
                                             }
-                                        },
-                                        headlineContent = {
-                                            Text(
-                                                text = user.screenName,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        },
-                                        supportingContent = user.description.takeIf { it.isNotBlank() }?.let {
-                                            { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                                        },
-                                        modifier = Modifier.clickable { onSelectFriend(user) },
-                                    )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = user.screenName,
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                                    color = tokens.inkPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                if (user.description.isNotBlank()) {
+                                                    Text(
+                                                        text = user.description,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = tokens.inkSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        FolioHairlineDivider(modifier = Modifier.padding(start = 52.dp))
+                                    }
                                 }
                             }
                         }
 
-                        // Legacy SideBar equivalent: vertical ↑ / A..Z / # quick jump rail
                         Column(
                             modifier = Modifier
                                 .width(22.dp)
@@ -382,11 +465,7 @@ fun MentionFriendsSheet(
                                 Text(
                                     text = ch.toString(),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (hasItems) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                                    },
+                                    color = if (hasItems) tokens.searchBlue else tokens.inkSecondary.copy(alpha = 0.3f),
                                     modifier = Modifier.clickable(enabled = hasItems) {
                                         val targetIdx = if (ch == '↑') 0 else sectionFirstIndex[ch]
                                         if (targetIdx != null) {
@@ -416,91 +495,173 @@ fun TopicPickerSheet(
     onSelectTopic: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val tokens = FolioDesign.tokens
+    val haptics = rememberFolioHaptics()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val cleanQuery = query.trim().trim('#')
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = tokens.canvas,
+        scrimColor = tokens.scrim,
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        dragHandle = { FolioSheetHandle() },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = tokens.gutter)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = "搜索或插入 #话题#",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-            )
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                leadingIcon = { Icon(Icons.Rounded.Tag, contentDescription = null) },
-                placeholder = { Text("搜索微博话题，或直接输入话题名") },
-                trailingIcon = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (query.isNotBlank()) {
-                            IconButton(onClick = { onQueryChange("") }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "清空")
-                            }
-                            IconButton(onClick = onSearchNow) {
-                                Icon(Icons.Rounded.Search, contentDescription = "搜索话题")
-                            }
-                        }
+            FolioSheetHeader(title = "插入 #话题#")
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .clip(CircleShape)
+                    .background(tokens.surface)
+                    .border(0.75.dp, tokens.hairline, CircleShape)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tag,
+                    contentDescription = null,
+                    tint = tokens.inkSecondary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "搜索或直接输入话题名",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.inkSecondary,
+                        )
                     }
-                },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearchNow() }),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(color = tokens.inkPrimary),
+                        cursorBrush = SolidColor(tokens.accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { onSearchNow() }),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (query.isNotBlank()) {
+                    IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(26.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "清空",
+                            tint = tokens.inkSecondary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                    IconButton(onClick = onSearchNow, modifier = Modifier.size(26.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "搜索话题",
+                            tint = tokens.searchBlue,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+            }
 
             if (cleanQuery.isNotBlank()) {
-                ListItem(
-                    leadingContent = {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                    },
-                    headlineContent = {
-                        Text(
-                            text = "直接插入 #$cleanQuery#",
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    },
-                    modifier = Modifier.clickable { onSelectTopic(cleanQuery) },
-                )
-                HorizontalDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(tokens.surface)
+                        .border(0.75.dp, tokens.hairline, RoundedCornerShape(12.dp))
+                        .clickable {
+                            haptics.tick()
+                            onSelectTopic(cleanQuery)
+                        }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
+                        tint = tokens.searchBlue,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "直接插入 #$cleanQuery#",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = tokens.searchBlue,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
 
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 160.dp, max = 340.dp),
+                        .heightIn(min = 140.dp, max = 320.dp),
                 ) {
                     when {
                         isSearching && searchResults.isEmpty() -> Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(160.dp),
+                                .height(140.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            CircularProgressIndicator()
+                            CircularProgressIndicator(color = tokens.inkPrimary, strokeWidth = 2.dp)
                         }
                         searchResults.isNotEmpty() -> LazyColumn {
                             items(searchResults, key = { it.title }) { topic ->
-                                ListItem(
-                                    leadingContent = {
-                                        Icon(Icons.Rounded.Tag, contentDescription = null)
-                                    },
-                                    headlineContent = {
-                                        Text("#${topic.title}#", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    },
-                                    supportingContent = topic.subtitle.takeIf { it.isNotBlank() }?.let { sub ->
-                                        { Text(sub, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                                    },
-                                    modifier = Modifier.clickable { onSelectTopic(topic.title) },
-                                )
+                                Column {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                haptics.tick()
+                                                onSelectTopic(topic.title)
+                                            }
+                                            .padding(vertical = 11.dp, horizontal = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Tag,
+                                            contentDescription = null,
+                                            tint = tokens.searchBlue,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "#${topic.title}#",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = tokens.inkPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (topic.subtitle.isNotBlank()) {
+                                                Text(
+                                                    text = topic.subtitle,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = tokens.inkSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    FolioHairlineDivider(modifier = Modifier.padding(start = 32.dp))
+                                }
                             }
                         }
                         !searchError.isNullOrBlank() -> Box(
@@ -511,31 +672,48 @@ fun TopicPickerSheet(
                         ) {
                             Text(
                                 text = searchError,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.inkSecondary,
                             )
                         }
                     }
                 }
             } else if (hotSearches.isNotEmpty()) {
                 Text(
-                    text = "微博热门话题",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
+                    text = "热门话题",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = tokens.inkSecondary,
                 )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     hotSearches.take(18).forEach { hot ->
-                        AssistChip(
-                            onClick = { onSelectTopic(hot.word.trim('#')) },
-                            label = { Text("#${hot.word.trim('#')}#") },
-                        )
+                        val word = hot.word.trim('#')
+                        Box(
+                            modifier = Modifier
+                                .folioRaisedSurface(
+                                    shape = CircleShape,
+                                    backgroundColor = tokens.surface,
+                                    borderColor = tokens.hairline,
+                                    elevation = 0.dp,
+                                )
+                                .clickable {
+                                    haptics.tick()
+                                    onSelectTopic(word)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = "#$word#",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = tokens.inkPrimary,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(8.dp))
         }
     }
 }
@@ -549,62 +727,93 @@ fun VisibilityPickerSheet(
     onSelect: (VisibilityOption, String?, String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val tokens = FolioDesign.tokens
+    val haptics = rememberFolioHaptics()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = tokens.canvas,
+        scrimColor = tokens.scrim,
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        dragHandle = { FolioSheetHandle() },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = tokens.gutter)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = "选择微博可见范围",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-            )
+            FolioSheetHeader(title = "谁可以看")
 
-            listOf(
+            val baseOptions = listOf(
                 VisibilityOption.PUBLIC to Icons.Rounded.Public,
                 VisibilityOption.FRIEND_CIRCLE to Icons.Rounded.People,
                 VisibilityOption.SELF_ONLY to Icons.Rounded.Lock,
-            ).forEach { (option, icon) ->
-                val isSelected = selectedVisibility == option
-                ListItem(
-                    leadingContent = { Icon(icon, contentDescription = null) },
-                    headlineContent = { Text(option.label) },
-                    supportingContent = { Text(option.subtitle) },
-                    trailingContent = if (isSelected) {
-                        { Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
-                    } else null,
-                    modifier = Modifier.clickable {
-                        onSelect(option, null, null)
-                        onDismiss()
-                    },
-                )
+            )
+            FolioGroupedCard {
+                baseOptions.forEachIndexed { idx, (option, icon) ->
+                    val isSelected = selectedVisibility == option
+                    FolioGroupedRow(
+                        title = option.label,
+                        subtitle = option.subtitle,
+                        leadingIcon = icon,
+                        showChevron = false,
+                        showDivider = idx < baseOptions.lastIndex,
+                        trailingContent = if (isSelected) {
+                            {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(tokens.accent),
+                                )
+                            }
+                        } else null,
+                        onClick = {
+                            haptics.tick()
+                            onSelect(option, null, null)
+                            onDismiss()
+                        },
+                    )
+                }
             }
 
             val groupChoices = customGroups.filter { it.type == TimelineGroupType.CUSTOM }
             if (groupChoices.isNotEmpty()) {
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 Text(
-                    text = "指定关注分组可见",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(vertical = 4.dp),
+                    text = "指定分组可见",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = tokens.inkSecondary,
                 )
-                LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
-                    items(groupChoices, key = { it.gid }) { group ->
-                        val isSelected = selectedVisibility == VisibilityOption.GROUP && selectedGroupId == group.gid
-                        ListItem(
-                            headlineContent = { Text(group.title) },
-                            trailingContent = if (isSelected) {
-                                { Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
-                            } else null,
-                            modifier = Modifier.clickable {
-                                onSelect(VisibilityOption.GROUP, group.gid, group.title)
-                                onDismiss()
-                            },
-                        )
+                FolioGroupedCard {
+                    LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
+                        items(groupChoices, key = { it.gid }) { group ->
+                            val isSelected = selectedVisibility == VisibilityOption.GROUP && selectedGroupId == group.gid
+                            val isLast = group.gid == groupChoices.last().gid
+                            FolioGroupedRow(
+                                title = group.title,
+                                showChevron = false,
+                                showDivider = !isLast,
+                                trailingContent = if (isSelected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = tokens.accent,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    haptics.tick()
+                                    onSelect(VisibilityOption.GROUP, group.gid, group.title)
+                                    onDismiss()
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -620,6 +829,8 @@ fun ScheduleTimeDialog(
     onClearSchedule: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val tokens = FolioDesign.tokens
+    val haptics = rememberFolioHaptics()
     val now = remember { System.currentTimeMillis() }
     var targetMs by remember(currentScheduledAt) {
         mutableLongStateOf(
@@ -630,19 +841,36 @@ fun ScheduleTimeDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Rounded.Schedule, contentDescription = null) },
-        title = { Text("定时发送微博") },
+        containerColor = tokens.canvas,
+        titleContentColor = tokens.inkPrimary,
+        textContentColor = tokens.inkPrimary,
+        icon = { Icon(Icons.Rounded.Schedule, contentDescription = null, tint = tokens.inkPrimary) },
+        title = {
+            Text(
+                text = "定时发送",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "预计发送时间：${formatter.format(Date(targetMs))}",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold,
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .folioRecessedWell(shape = RoundedCornerShape(12.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = formatter.format(Date(targetMs)),
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = tokens.searchBlue,
+                    )
+                }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     val baseNow = System.currentTimeMillis()
                     listOf(
@@ -651,11 +879,27 @@ fun ScheduleTimeDialog(
                         "1 小时后" to (baseNow + 60 * 60_000L),
                         "明天 09:00" to tomorrowNineAmMillis(),
                     ).forEach { (label, ts) ->
-                        FilterChip(
-                            selected = kotlin.math.abs(targetMs - ts) < 30_000L,
-                            onClick = { targetMs = ts },
-                            label = { Text(label) },
-                        )
+                        val selected = kotlin.math.abs(targetMs - ts) < 30_000L
+                        Box(
+                            modifier = Modifier
+                                .folioRaisedSurface(
+                                    shape = CircleShape,
+                                    backgroundColor = if (selected) tokens.inkPrimary else tokens.surface,
+                                    borderColor = if (selected) tokens.inkPrimary else tokens.hairline,
+                                    elevation = 0.dp,
+                                )
+                                .clickable {
+                                    haptics.tick()
+                                    targetMs = ts
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) tokens.canvas else tokens.inkPrimary,
+                            )
+                        }
                     }
                 }
                 Row(
@@ -668,45 +912,41 @@ fun ScheduleTimeDialog(
                             targetMs = (targetMs - 5 * 60_000L).coerceAtLeast(minAllowed)
                         },
                     ) {
-                        Text("-5 分钟")
+                        Text("-5 分钟", color = tokens.inkSecondary)
                     }
-                    TextButton(
-                        onClick = { targetMs += 5 * 60_000L },
-                    ) {
-                        Text("+5 分钟")
+                    TextButton(onClick = { targetMs += 5 * 60_000L }) {
+                        Text("+5 分钟", color = tokens.inkPrimary)
                     }
-                    TextButton(
-                        onClick = { targetMs += 60 * 60_000L },
-                    ) {
-                        Text("+1 小时")
+                    TextButton(onClick = { targetMs += 60 * 60_000L }) {
+                        Text("+1 小时", color = tokens.inkPrimary)
                     }
                 }
                 Text(
-                    text = "使用系统 WorkManager 低功耗调度，无需申请精准闹钟敏感权限；到点后若遇网络异常会自动转入草稿箱并支持通知栏一键重试。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = "使用系统 WorkManager 低功耗调度，无需精准闹钟权限；失败时自动转入草稿箱。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.inkSecondary,
                 )
             }
         },
         confirmButton = {
-            Button(
+            FolioTactilePillButton(
+                text = "确认定时",
+                accent = true,
                 onClick = {
                     val minValid = System.currentTimeMillis() + 60_000L
                     onConfirm(targetMs.coerceAtLeast(minValid))
                 },
-            ) {
-                Text("确认定时")
-            }
+            )
         },
         dismissButton = {
             Row {
                 if (currentScheduledAt != null) {
                     TextButton(onClick = onClearSchedule) {
-                        Text("取消定时")
+                        Text("取消定时", color = tokens.semanticRed)
                     }
                 }
                 TextButton(onClick = onDismiss) {
-                    Text("关闭")
+                    Text("关闭", color = tokens.inkSecondary)
                 }
             }
         },
@@ -721,6 +961,8 @@ fun TailEditorDialog(
     onConfirm: (tail: String, saveAsDefault: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val tokens = FolioDesign.tokens
+    val haptics = rememberFolioHaptics()
     var tailInput by remember(currentTail) { mutableStateOf(currentTail) }
     var saveAsDefault by remember(saveAsDefaultInitial) { mutableStateOf(saveAsDefaultInitial) }
 
@@ -730,46 +972,117 @@ fun TailEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("自定义发博小尾巴") },
+        containerColor = tokens.canvas,
+        titleContentColor = tokens.inkPrimary,
+        textContentColor = tokens.inkPrimary,
+        title = {
+            Text(
+                text = "自定义发博小尾巴",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = tailInput,
-                    onValueChange = { tailInput = it.take(36) },
-                    label = { Text("小尾巴内容（留空即不附加）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .folioRecessedWell(shape = RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    if (tailInput.isEmpty()) {
+                        Text(
+                            text = "留空即不附加",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.inkSecondary,
+                        )
+                    }
+                    BasicTextField(
+                        value = tailInput,
+                        onValueChange = { tailInput = it.take(36) },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(color = tokens.inkPrimary),
+                        cursorBrush = SolidColor(tokens.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     presets.forEach { preset ->
-                        AssistChip(
-                            onClick = { tailInput = preset },
-                            label = { Text(preset.ifBlank { "清空" }) },
-                        )
+                        Box(
+                            modifier = Modifier
+                                .folioRaisedSurface(
+                                    shape = CircleShape,
+                                    backgroundColor = tokens.surface,
+                                    borderColor = tokens.hairline,
+                                    elevation = 0.dp,
+                                )
+                                .clickable {
+                                    haptics.tick()
+                                    tailInput = preset
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = preset.ifBlank { "清空" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.inkPrimary,
+                            )
+                        }
                     }
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable { saveAsDefault = !saveAsDefault },
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            haptics.tick()
+                            saveAsDefault = !saveAsDefault
+                        }
+                        .padding(vertical = 2.dp),
                 ) {
-                    Checkbox(
-                        checked = saveAsDefault,
-                        onCheckedChange = { saveAsDefault = it },
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(if (saveAsDefault) tokens.accent else Color.Transparent)
+                            .border(
+                                width = 1.5.dp,
+                                color = if (saveAsDefault) tokens.accent else tokens.hairlineStrong,
+                                shape = CircleShape,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (saveAsDefault) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(11.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = "设为默认发博小尾巴",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.inkPrimary,
                     )
-                    Text("设为默认发博小尾巴", style = MaterialTheme.typography.bodyMedium)
                 }
             }
         },
         confirmButton = {
-            Button(onClick = { onConfirm(tailInput.trim(), saveAsDefault) }) {
-                Text("应用")
-            }
+            FolioTactilePillButton(
+                text = "应用",
+                accent = true,
+                onClick = { onConfirm(tailInput.trim(), saveAsDefault) },
+            )
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = tokens.inkSecondary)
+            }
         },
     )
 }
@@ -780,38 +1093,64 @@ fun ArticleLinkDialog(
     onConfirm: (String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val tokens = FolioDesign.tokens
     var urlInput by remember(currentUrl) { mutableStateOf(currentUrl.orEmpty()) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("附带长文章 / 外链卡片") },
+        containerColor = tokens.canvas,
+        titleContentColor = tokens.inkPrimary,
+        textContentColor = tokens.inkPrimary,
+        title = {
+            Text(
+                text = "附带长文章 / 外链卡片",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = urlInput,
-                    onValueChange = { urlInput = it.trim() },
-                    label = { Text("输入 https:// 链接或头条文章地址") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .folioRecessedWell(shape = RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    if (urlInput.isEmpty()) {
+                        Text(
+                            text = "输入 https:// 链接或头条文章地址",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.inkSecondary,
+                        )
+                    }
+                    BasicTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it.trim() },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(color = tokens.inkPrimary),
+                        cursorBrush = SolidColor(tokens.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 Text(
-                    text = "微博会自动将附带的合法链接解析为网页/长文章卡片。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = "微博会自动将合法链接解析为网页或长文章卡片。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.inkSecondary,
                 )
             }
         },
         confirmButton = {
-            Button(
+            FolioTactilePillButton(
+                text = "确定",
+                accent = true,
                 onClick = {
                     val clean = urlInput.trim().takeIf { it.isNotBlank() }
                     onConfirm(clean)
                 },
-            ) {
-                Text("确定")
-            }
+            )
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = tokens.inkSecondary)
+            }
         },
     )
 }

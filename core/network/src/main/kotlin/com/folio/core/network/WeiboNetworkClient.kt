@@ -256,14 +256,23 @@ class WeiboNetworkClient(
     suspend fun fetchFriendsTimeline(
         group: TimelineGroup,
         maxId: String? = null,
+        currentAccountUid: String? = null,
     ): NetworkResult<TimelinePageResult> {
+        val effectiveSelfUid = currentAccountUid?.takeIf { it.isNotBlank() } ?: sessionStore.snapshot.value.uid
         return when (group.type) {
             TimelineGroupType.ALL_FRIENDS -> {
                 val preferWebAjax = sessionStore.snapshot.value.hasWeiboComSub
                 if (preferWebAjax) {
                     val ajaxPrimary = executeGuarded(
                         call = { webAjaxApi.getFriendsTimeline(maxId = maxId) },
-                        parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root, excludeUserActivity = true) },
+                        parser = { root, _ ->
+                            WeiboJsonParser.parseTimelinePage(
+                                root,
+                                excludeUserActivity = true,
+                                excludePromotedOrAd = true,
+                                excludeUnfollowedForUid = effectiveSelfUid,
+                            )
+                        },
                     )
                     if (ajaxPrimary is NetworkResult.Success && ajaxPrimary.data.statuses.isNotEmpty()) {
                         return ajaxPrimary
@@ -275,7 +284,14 @@ class WeiboNetworkClient(
                     }
                     val mobileFallback = executeGuarded(
                         call = { mobileApi.getFriendsTimeline(maxId = maxId) },
-                        parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root, excludeUserActivity = true) },
+                        parser = { root, _ ->
+                            WeiboJsonParser.parseTimelinePage(
+                                root,
+                                excludeUserActivity = true,
+                                excludePromotedOrAd = true,
+                                excludeUnfollowedForUid = effectiveSelfUid,
+                            )
+                        },
                     )
                     if (mobileFallback is NetworkResult.Success || ajaxPrimary !is NetworkResult.Success) {
                         mobileFallback
@@ -285,7 +301,14 @@ class WeiboNetworkClient(
                 } else {
                     val primary = executeGuarded(
                         call = { mobileApi.getFriendsTimeline(maxId = maxId) },
-                        parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root, excludeUserActivity = true) },
+                        parser = { root, _ ->
+                            WeiboJsonParser.parseTimelinePage(
+                                root,
+                                excludeUserActivity = true,
+                                excludePromotedOrAd = true,
+                                excludeUnfollowedForUid = effectiveSelfUid,
+                            )
+                        },
                     )
                     if (primary is NetworkResult.Success) {
                         primary
@@ -296,7 +319,14 @@ class WeiboNetworkClient(
                     } else {
                         executeGuarded(
                             call = { webAjaxApi.getFriendsTimeline(maxId = maxId) },
-                            parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root, excludeUserActivity = true) },
+                            parser = { root, _ ->
+                                WeiboJsonParser.parseTimelinePage(
+                                    root,
+                                    excludeUserActivity = true,
+                                    excludePromotedOrAd = true,
+                                    excludeUnfollowedForUid = effectiveSelfUid,
+                                )
+                            },
                         )
                     }
                 }
@@ -305,19 +335,39 @@ class WeiboNetworkClient(
             TimelineGroupType.UNREAD -> {
                 val unreadRes = executeGuarded(
                     call = { webAjaxApi.getUnreadFriendsTimeline(maxId = maxId) },
-                    parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root, excludeUserActivity = true) },
+                    parser = { root, _ ->
+                        WeiboJsonParser.parseTimelinePage(
+                            root,
+                            excludeUserActivity = true,
+                            excludePromotedOrAd = true,
+                            excludeUnfollowedForUid = effectiveSelfUid,
+                        )
+                    },
                 )
                 if (unreadRes is NetworkResult.Success) unreadRes
                 else executeGuarded(
                     call = { webAjaxApi.getFriendsTimeline(maxId = maxId) },
-                    parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root, excludeUserActivity = true) },
+                    parser = { root, _ ->
+                        WeiboJsonParser.parseTimelinePage(
+                            root,
+                            excludeUserActivity = true,
+                            excludePromotedOrAd = true,
+                            excludeUnfollowedForUid = effectiveSelfUid,
+                        )
+                    },
                 )
             }
 
             TimelineGroupType.CUSTOM -> {
                 executeGuarded(
                     call = { webAjaxApi.getGroupTimeline(listId = group.gid, maxId = maxId) },
-                    parser = { root, _ -> WeiboJsonParser.parseTimelinePage(root, excludeUserActivity = true) },
+                    parser = { root, _ ->
+                        WeiboJsonParser.parseTimelinePage(
+                            root,
+                            excludeUserActivity = true,
+                            excludePromotedOrAd = true,
+                        )
+                    },
                 )
             }
 
@@ -347,10 +397,23 @@ class WeiboNetworkClient(
         )
     }
 
-    suspend fun fetchHotSearch(): NetworkResult<List<HotSearchItem>> {
+    suspend fun fetchHotSearch(): NetworkResult<List<HotSearchItem>> =
+        fetchHotSearch(HotSearchCategory.REALTIME)
+
+    suspend fun fetchHotSearch(category: HotSearchCategory): NetworkResult<List<HotSearchItem>> {
+        val call: suspend () -> Response<ResponseBody> = when (category) {
+            HotSearchCategory.REALTIME -> ({ webAjaxApi.getHotSearch() })
+            HotSearchCategory.MINE -> ({ webAjaxApi.getHotSearchMine() })
+            HotSearchCategory.ENTERTAINMENT -> ({ webAjaxApi.getHotSearchEntertainment() })
+            HotSearchCategory.SOCIAL -> ({ webAjaxApi.getHotSearchSocial() })
+            HotSearchCategory.TECHNOLOGY -> ({ webAjaxApi.getHotSearchTechnology() })
+            HotSearchCategory.LIFE -> ({ webAjaxApi.getHotSearchLife() })
+            HotSearchCategory.SPORT -> ({ webAjaxApi.getHotSearchSport() })
+            HotSearchCategory.ACG -> ({ webAjaxApi.getHotSearchAcg() })
+        }
         return executeGuarded(
             notifyOnExpired = false,
-            call = { webAjaxApi.getHotSearch() },
+            call = call,
             parser = { root, _ -> WeiboJsonParser.parseHotSearch(root) },
         )
     }

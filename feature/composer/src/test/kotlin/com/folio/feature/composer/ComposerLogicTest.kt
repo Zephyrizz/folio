@@ -106,4 +106,27 @@ class ComposerLogicTest {
         assertEquals(listOf("v1"), addImgToVid.accepted.map { it.id })
         assertEquals(listOf("img1"), addImgToVid.rejected.map { it.id })
     }
+
+    @Test
+    fun computeLiveGridDropIndex_clampsToGridBounds() {
+        assertEquals(0, computeLiveGridDropIndex(centerX = -50f, centerY = -10f, stepPx = 100f, columns = 3, itemCount = 5))
+        assertEquals(1, computeLiveGridDropIndex(centerX = 150f, centerY = 50f, stepPx = 100f, columns = 3, itemCount = 5))
+        assertEquals(4, computeLiveGridDropIndex(centerX = 150f, centerY = 150f, stepPx = 100f, columns = 3, itemCount = 5))
+        assertEquals(4, computeLiveGridDropIndex(centerX = 280f, centerY = 250f, stepPx = 100f, columns = 3, itemCount = 5))
+    }
+
+    @Test
+    fun moveItemInList_shiftsNeighborsAndMatchesComposerLogic() {
+        val items = (1..5).map { sampleItem("m$it") }
+        val forward = moveItemInList(items, fromIndex = 3, toIndex = 0)
+        assertEquals(listOf("m4", "m1", "m2", "m3", "m5"), forward.map { it.id })
+        assertEquals(ComposerLogic.moveMediaItem(items, 3, 0).map { it.id }, forward.map { it.id })
+
+        val backward = moveItemInList(items, fromIndex = 0, toIndex = 3)
+        assertEquals(listOf("m2", "m3", "m4", "m1", "m5"), backward.map { it.id })
+        assertEquals(ComposerLogic.moveMediaItem(items, 0, 3).map { it.id }, backward.map { it.id })
+
+        assertEquals(items, moveItemInList(items, fromIndex = 2, toIndex = 2))
+        assertEquals(items, moveItemInList(items, fromIndex = -1, toIndex = 2))
+    }
 }

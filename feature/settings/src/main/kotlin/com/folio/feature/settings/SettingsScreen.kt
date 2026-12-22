@@ -547,7 +547,7 @@ fun SettingsScreen(
                                     color = tokens.inkPrimary,
                                 )
                                 Text(
-                                    text = "自动：Wi-Fi 下加载原画，移动数据下加载压缩图",
+                                    text = "自动：Wi-Fi 下加载原画，移动数据下加载高清",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = tokens.inkSecondary,
                                 )

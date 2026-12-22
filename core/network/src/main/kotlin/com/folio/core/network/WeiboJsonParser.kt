@@ -53,21 +53,56 @@ object WeiboJsonParser {
         "关注了", "也关注", "好友关注", "新关注",
         "收藏过", "收藏了",
     )
+    private val promotedTitleKeywords = listOf(
+        "广告", "推广", "品牌速递", "粉丝头条",
+        "热门内容", "热门推荐", "推荐内容", "精选推荐",
+        "热点推荐", "微博推荐", "为你推荐", "你可能感兴趣", "大家正在看",
+    )
+
+    private fun isSafeStatusTitle(clean: String): Boolean =
+        clean == "置顶" || clean == "置顶微博" || clean.contains("已编辑") ||
+            clean == "公开" || clean == "好友圈" || clean == "仅自己可见" || clean == "粉丝可见"
 
     fun isUserActivityTitle(title: String?): Boolean {
         val clean = title?.trim().orEmpty()
-        if (clean.isBlank()) return false
-        if (clean == "置顶" || clean == "置顶微博" || clean.contains("已编辑") ||
-            clean == "公开" || clean == "好友圈" || clean == "仅自己可见" || clean == "粉丝可见"
-        ) {
-            return false
-        }
+        if (clean.isBlank() || isSafeStatusTitle(clean)) return false
         return userActivityKeywords.any { clean.contains(it) }
+    }
+
+    fun isPromotedOrRecommendTitle(title: String?): Boolean {
+        val clean = title?.trim().orEmpty()
+        if (clean.isBlank() || isSafeStatusTitle(clean)) return false
+        return clean == "推荐" || promotedTitleKeywords.any { clean.contains(it) }
+    }
+
+    private fun isPromotedOrAdStatus(
+        obj: JsonObject,
+        statusTitle: String?,
+        titleSourceName: String?,
+    ): Boolean {
+        val isAdFlag = (obj["isAd"]?.jsonPrimitive?.let { it.booleanOrNull == true || it.intOrNull == 1 } == true) ||
+            (obj["is_ad"]?.jsonPrimitive?.let { it.booleanOrNull == true || it.intOrNull == 1 } == true)
+        if (isAdFlag) return true
+        if ((obj["ad_state"]?.jsonPrimitive?.intOrNull ?: 0) > 0) return true
+        if ((obj["promotion"] as? JsonObject)?.isNotEmpty() == true) return true
+        val promotionInfo = obj["promotion_info"] as? JsonObject
+        if (promotionInfo?.isNotEmpty() == true) return true
+        if (obj.str("readtimetype").equals("adMblog", ignoreCase = true)) return true
+        if (obj["mblogtype"]?.jsonPrimitive?.intOrNull == 1) return true
+        val mark = obj.str("mark")
+        if (mark != null && (mark.contains("mark_ad", ignoreCase = true) || mark.contains("adtype", ignoreCase = true))) {
+            return true
+        }
+        return isPromotedOrRecommendTitle(statusTitle) ||
+            isPromotedOrRecommendTitle(titleSourceName) ||
+            isPromotedOrRecommendTitle(promotionInfo?.str("display_text"))
     }
 
     fun parseTimelinePage(
         root: JsonObject,
         excludeUserActivity: Boolean = false,
+        excludePromotedOrAd: Boolean = false,
+        excludeUnfollowedForUid: String? = null,
     ): TimelinePageResult {
         val dataObj = root["data"] as? JsonObject
         val statusObjects = mutableListOf<JsonObject>()
@@ -104,10 +139,11 @@ object WeiboJsonParser {
             ?: (dataObj?.get("cardlistInfo") as? JsonObject)?.str("since_id")
             ?: rawStatuses.lastOrNull()?.mid
 
-        val statuses = if (excludeUserActivity) {
-            rawStatuses.filterNot { it.isUserActivity }
-        } else {
-            rawStatuses
+        val cleanSelfUid = excludeUnfollowedForUid?.trim()?.takeIf { it.isNotEmpty() }
+        val statuses = rawStatuses.filterNot { status ->
+            (excludeUserActivity && status.isUserActivity) ||
+                (excludePromotedOrAd && status.isPromotedOrAd) ||
+                (cleanSelfUid != null && status.user.following == false && status.user.uid != cleanSelfUid)
         }
         val hasMore = rawStatuses.isNotEmpty() && (!nextMaxId.isNullOrBlank() && nextMaxId != "0")
         return TimelinePageResult(
@@ -281,6 +317,7 @@ object WeiboJsonParser {
         val activityTitle = listOfNotNull(statusTitle, titleSourceName)
             .firstOrNull { isUserActivityTitle(it) }
             ?.trim()
+        val isPromotedOrAd = isPromotedOrAdStatus(obj, statusTitle, titleSourceName)
         val isEdited = editCount > 0 || !editAt.isNullOrBlank() || (statusTitle?.contains("已编辑") == true)
 
         val retweetObj = obj["retweeted_status"] as? JsonObject
@@ -407,6 +444,7 @@ object WeiboJsonParser {
             visibleType = visibleType,
             links = links,
             activityTitle = activityTitle,
+            isPromotedOrAd = isPromotedOrAd,
         )
     }
 
@@ -437,6 +475,7 @@ object WeiboJsonParser {
             verifiedType = userObj["verified_type"]?.jsonPrimitive?.intOrNull ?: -1,
             description = userObj.str("description").orEmpty(),
             ipLocation = userObj.str("ip_location"),
+            following = userObj["following"]?.jsonPrimitive?.booleanOrNull,
         )
     }
 
@@ -627,17 +666,30 @@ object WeiboJsonParser {
             }
         }
 
-        val realtime = dataObj["realtime"] as? JsonArray ?: return list
-        realtime.forEachIndexed { idx, el ->
-            val obj = el as? JsonObject ?: return@forEachIndexed
-            val word = obj.str("word") ?: obj.str("note") ?: return@forEachIndexed
-            val num = obj.str("num").orEmpty()
+        val entries = (dataObj["realtime"] as? JsonArray)
+            ?: (dataObj["band_list"] as? JsonArray)
+            ?: return list
+        var nextRank = 1
+        entries.forEach { el ->
+            val obj = el as? JsonObject ?: return@forEach
+            val isAdFlag = obj.str("is_ad")?.trim()
+            if (isAdFlag == "1" || isAdFlag.equals("true", ignoreCase = true) ||
+                obj.str("ad_channel")?.isNotBlank() == true
+            ) {
+                return@forEach
+            }
+            val word = obj.str("word") ?: obj.str("note") ?: return@forEach
+            val rawMeta = obj.str("num")?.trim().orEmpty()
+                .ifBlank { obj.str("hot_num")?.trim().orEmpty() }
+                .ifBlank { obj.str("description")?.trim().orEmpty() }
             val url = obj.str("url").orEmpty()
             list += HotSearchItem(
-                rank = idx + 1,
+                rank = nextRank++,
                 word = word,
-                hotValueText = formatCountText(num),
-                labelDesc = obj.str("label_name").orEmpty().ifBlank { obj.str("icon_desc").orEmpty() },
+                hotValueText = formatCountText(rawMeta),
+                labelDesc = obj.str("label_name").orEmpty()
+                    .ifBlank { obj.str("icon_desc").orEmpty() }
+                    .ifBlank { obj.str("small_icon_desc").orEmpty() },
                 mid = obj.str("mid"),
                 mblogid = mblogUrlRegex.find(url)?.groupValues?.getOrNull(1),
             )

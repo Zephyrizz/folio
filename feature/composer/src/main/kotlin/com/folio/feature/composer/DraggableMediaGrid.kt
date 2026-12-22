@@ -1,13 +1,14 @@
 package com.folio.feature.composer
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntOffsetAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,17 +18,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.PlayCircleFilled
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -39,24 +38,51 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
+import com.folio.core.ui.FolioDesign
+import com.folio.core.ui.FolioEaseOut
+import com.folio.core.ui.rememberFolioHaptics
 import java.io.File
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
+internal fun computeLiveGridDropIndex(
+    centerX: Float,
+    centerY: Float,
+    stepPx: Float,
+    columns: Int,
+    itemCount: Int,
+): Int {
+    if (itemCount <= 0 || columns <= 0 || stepPx <= 0f) return 0
+    val targetCol = (centerX / stepPx).toInt().coerceIn(0, columns - 1)
+    val targetRow = (centerY / stepPx).toInt().coerceAtLeast(0)
+    return (targetRow * columns + targetCol).coerceIn(0, itemCount - 1)
+}
+
+internal fun moveItemInList(
+    items: List<ComposerMediaItem>,
+    fromIndex: Int,
+    toIndex: Int,
+): List<ComposerMediaItem> {
+    if (fromIndex == toIndex || fromIndex !in items.indices || toIndex !in items.indices) {
+        return items
+    }
+    val mutable = items.toMutableList()
+    val moved = mutable.removeAt(fromIndex)
+    mutable.add(toIndex, moved)
+    return mutable
+}
+
 /**
- * 3-column media grid supporting up to 18 mixed media items and long-press drag reordering.
- * Dragging highlights the target slot without mutating the list until finger release.
+ * 3-column minimalist gallery media grid supporting up to 18 items with WeChat-style
+ * real-time drag reordering: neighboring tiles smoothly slide aside while dragging.
  */
 @Composable
 fun DraggableMediaGrid(
@@ -68,21 +94,32 @@ fun DraggableMediaGrid(
     onAddClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val haptic = LocalHapticFeedback.current
-    val currentItems by rememberUpdatedState(items)
+    val tokens = FolioDesign.tokens
+    val haptics = rememberFolioHaptics()
+    val currentOnMove by rememberUpdatedState(onMoveItem)
+    val liveItems by rememberUpdatedState(items)
 
-    var draggingIndex by remember { mutableStateOf<Int?>(null) }
-    var hoverTargetIndex by remember { mutableStateOf<Int?>(null) }
-    var dragDelta by remember { mutableStateOf(Offset.Zero) }
+    var displayItems by remember { mutableStateOf(items) }
+    var draggingItemId by remember { mutableStateOf<String?>(null) }
+    var dragStartIndex by remember { mutableIntStateOf(-1) }
+    var dragCurrentIndex by remember { mutableIntStateOf(-1) }
+    var dragTileTopLeft by remember { mutableStateOf(Offset.Zero) }
 
-    val showAddTile = items.size < maxCount
-    val totalSlots = items.size + if (showAddTile) 1 else 0
+    LaunchedEffect(items) {
+        if (draggingItemId == null) {
+            displayItems = items
+        }
+    }
+
+    val liveDisplayItems by rememberUpdatedState(displayItems)
+    val showAddTile = displayItems.size < maxCount
+    val totalSlots = displayItems.size + if (showAddTile) 1 else 0
     val columns = 3
     val rows = ceil(totalSlots / columns.toFloat()).toInt().coerceAtLeast(1)
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val density = LocalDensity.current
-        val spacingPx = with(density) { 8.dp.toPx() }
+        val spacingPx = with(density) { 6.dp.toPx() }
         val cellSizePx = ((constraints.maxWidth - spacingPx * (columns - 1)) / columns).coerceAtLeast(64f)
         val cellSizeDp = with(density) { cellSizePx.toDp() }
         val totalHeightDp = with(density) { (rows * cellSizePx + (rows - 1) * spacingPx).toDp() }
@@ -95,7 +132,7 @@ fun DraggableMediaGrid(
                 .pointerInput(cellSizePx, stepPx) {
                     detectDragGesturesAfterLongPress(
                         onDragStart = { startOffset ->
-                            val liveList = currentItems
+                            val liveList = liveDisplayItems
                             if (liveList.isEmpty()) return@detectDragGesturesAfterLongPress
                             val col = (startOffset.x / stepPx).toInt().coerceIn(0, columns - 1)
                             val row = (startOffset.y / stepPx).toInt().coerceAtLeast(0)
@@ -106,85 +143,86 @@ fun DraggableMediaGrid(
                                 localY in 0f..cellSizePx &&
                                 hitIndex in liveList.indices
                             ) {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                draggingIndex = hitIndex
-                                hoverTargetIndex = hitIndex
-                                dragDelta = Offset.Zero
+                                haptics.confirm()
+                                draggingItemId = liveList[hitIndex].id
+                                dragStartIndex = hitIndex
+                                dragCurrentIndex = hitIndex
+                                dragTileTopLeft = Offset(col * stepPx, row * stepPx)
                             }
                         },
                         onDrag = { change, dragAmount ->
-                            val activeIdx = draggingIndex ?: return@detectDragGesturesAfterLongPress
+                            if (draggingItemId == null) return@detectDragGesturesAfterLongPress
                             change.consume()
-                            dragDelta += dragAmount
-                            val liveList = currentItems
+                            dragTileTopLeft += dragAmount
+                            val liveList = liveDisplayItems
                             if (liveList.isEmpty()) return@detectDragGesturesAfterLongPress
-                            val startCol = activeIdx % columns
-                            val startRow = activeIdx / columns
-                            val centerX = startCol * stepPx + cellSizePx / 2f + dragDelta.x
-                            val centerY = startRow * stepPx + cellSizePx / 2f + dragDelta.y
-                            val targetCol = (centerX / stepPx).toInt().coerceIn(0, columns - 1)
-                            val targetRow = (centerY / stepPx).toInt().coerceAtLeast(0)
-                            val candidate = (targetRow * columns + targetCol).coerceIn(0, liveList.lastIndex)
-                            if (candidate != hoverTargetIndex) {
-                                hoverTargetIndex = candidate
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val candidate = computeLiveGridDropIndex(
+                                centerX = dragTileTopLeft.x + cellSizePx / 2f,
+                                centerY = dragTileTopLeft.y + cellSizePx / 2f,
+                                stepPx = stepPx,
+                                columns = columns,
+                                itemCount = liveList.size,
+                            )
+                            if (candidate != dragCurrentIndex && dragCurrentIndex in liveList.indices) {
+                                displayItems = moveItemInList(liveList, dragCurrentIndex, candidate)
+                                dragCurrentIndex = candidate
+                                haptics.tick()
                             }
                         },
                         onDragEnd = {
-                            val from = draggingIndex
-                            val to = hoverTargetIndex
-                            draggingIndex = null
-                            hoverTargetIndex = null
-                            dragDelta = Offset.Zero
-                            if (from != null && to != null && from != to &&
-                                from in currentItems.indices && to in currentItems.indices
-                            ) {
-                                onMoveItem(from, to)
+                            val from = dragStartIndex
+                            val to = dragCurrentIndex
+                            val latestItems = liveItems
+                            draggingItemId = null
+                            dragStartIndex = -1
+                            dragCurrentIndex = -1
+                            dragTileTopLeft = Offset.Zero
+                            if (from != to && from in latestItems.indices && to in latestItems.indices) {
+                                currentOnMove(from, to)
                             }
                         },
                         onDragCancel = {
-                            draggingIndex = null
-                            hoverTargetIndex = null
-                            dragDelta = Offset.Zero
+                            draggingItemId = null
+                            dragStartIndex = -1
+                            dragCurrentIndex = -1
+                            dragTileTopLeft = Offset.Zero
+                            displayItems = liveItems
                         },
                     )
                 },
         ) {
-            items.forEachIndexed { index, item ->
+            val isDragActive = draggingItemId != null
+            val tileShape = RoundedCornerShape(10.dp)
+
+            displayItems.forEachIndexed { index, item ->
                 key(item.id) {
-                    val isBeingDragged = draggingIndex == index
-                    val isHoverTarget = draggingIndex != null &&
-                        hoverTargetIndex == index &&
-                        draggingIndex != index
-                    val baseRow = index / columns
-                    val baseCol = index % columns
-                    val baseX = baseCol * stepPx
-                    val baseY = baseRow * stepPx
+                    val isBeingDragged = draggingItemId == item.id
+                    val targetX = ((index % columns) * stepPx).roundToInt()
+                    val targetY = ((index / columns) * stepPx).roundToInt()
+                    val animatedOffset by animateIntOffsetAsState(
+                        targetValue = IntOffset(targetX, targetY),
+                        animationSpec = tween(durationMillis = 200, easing = FolioEaseOut),
+                        label = "mediaGridTileOffset",
+                    )
 
                     if (isBeingDragged) {
-                        // Ghost slot at original position while dragging
+                        // Subtle recessed placeholder showing the live insertion slot
                         Box(
                             modifier = Modifier
-                                .offset { IntOffset(baseX.roundToInt(), baseY.roundToInt()) }
+                                .offset { animatedOffset }
                                 .size(cellSizeDp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f))
-                                .border(
-                                    width = 1.5.dp,
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                                    shape = RoundedCornerShape(12.dp),
-                                ),
+                                .clip(tileShape)
+                                .background(tokens.surface.copy(alpha = 0.72f))
+                                .border(0.75.dp, tokens.hairlineStrong, tileShape),
                         )
                     } else {
                         MediaGridTile(
                             item = item,
                             index = index,
                             cellSizeDp = cellSizeDp,
-                            offsetX = baseX,
-                            offsetY = baseY,
+                            offset = animatedOffset,
                             isDragging = false,
-                            isHoverTarget = isHoverTarget,
-                            dragInteractionActive = draggingIndex != null,
+                            dragInteractionActive = isDragActive,
                             onEditClick = { onEditItem(item) },
                             onRemoveClick = { onRemoveItem(item) },
                         )
@@ -193,54 +231,45 @@ fun DraggableMediaGrid(
             }
 
             if (showAddTile) {
-                val addIndex = items.size
-                val addRow = addIndex / columns
-                val addCol = addIndex % columns
-                val addX = addCol * stepPx
-                val addY = addRow * stepPx
+                val addIndex = displayItems.size
+                val addOffset by animateIntOffsetAsState(
+                    targetValue = IntOffset(
+                        x = ((addIndex % columns) * stepPx).roundToInt(),
+                        y = ((addIndex / columns) * stepPx).roundToInt(),
+                    ),
+                    animationSpec = tween(durationMillis = 200, easing = FolioEaseOut),
+                    label = "mediaGridAddOffset",
+                )
 
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                Box(
                     modifier = Modifier
-                        .offset { IntOffset(addX.roundToInt(), addY.roundToInt()) }
+                        .offset { addOffset }
                         .size(cellSizeDp)
-                        .alpha(if (draggingIndex != null) 0.5f else 1f)
-                        .clickable(enabled = draggingIndex == null, onClick = onAddClick),
+                        .alpha(if (isDragActive) 0.45f else 1f)
+                        .clip(tileShape)
+                        .background(tokens.surface)
+                        .border(0.75.dp, tokens.hairlineStrong, tileShape)
+                        .clickable(enabled = !isDragActive, onClick = onAddClick),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                imageVector = Icons.Rounded.AddPhotoAlternate,
-                                contentDescription = "添加媒体",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(28.dp),
-                            )
-                            Text(
-                                text = "${items.size}/$maxCount",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "添加媒体",
+                        tint = tokens.inkSecondary,
+                        modifier = Modifier.size(26.dp),
+                    )
                 }
             }
 
-            // Floating dragged overlay rendered last so it stays above all slots
-            val activeIdx = draggingIndex
-            val activeItem = activeIdx?.let { items.getOrNull(it) }
-            if (activeIdx != null && activeItem != null) {
-                val baseX = (activeIdx % columns) * stepPx
-                val baseY = (activeIdx / columns) * stepPx
+            // Floating dragged overlay rendered last so it stays above every slot without jumping
+            val activeItem = draggingItemId?.let { id -> displayItems.firstOrNull { it.id == id } }
+            if (activeItem != null) {
                 MediaGridTile(
                     item = activeItem,
-                    index = hoverTargetIndex ?: activeIdx,
+                    index = dragCurrentIndex.coerceAtLeast(0),
                     cellSizeDp = cellSizeDp,
-                    offsetX = baseX + dragDelta.x,
-                    offsetY = baseY + dragDelta.y,
+                    offset = IntOffset(dragTileTopLeft.x.roundToInt(), dragTileTopLeft.y.roundToInt()),
                     isDragging = true,
-                    isHoverTarget = false,
                     dragInteractionActive = true,
                     onEditClick = {},
                     onRemoveClick = {},
@@ -255,36 +284,37 @@ private fun MediaGridTile(
     item: ComposerMediaItem,
     index: Int,
     cellSizeDp: Dp,
-    offsetX: Float,
-    offsetY: Float,
+    offset: IntOffset,
     isDragging: Boolean,
-    isHoverTarget: Boolean,
     dragInteractionActive: Boolean,
     onEditClick: () -> Unit,
     onRemoveClick: () -> Unit,
 ) {
+    val tokens = FolioDesign.tokens
+    val tileShape = RoundedCornerShape(10.dp)
+    val scale by animateFloatAsState(
+        targetValue = if (isDragging) 1.06f else 1f,
+        animationSpec = tween(durationMillis = 160, easing = FolioEaseOut),
+        label = "mediaTileDragScale",
+    )
+
     Box(
         modifier = Modifier
-            .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+            .offset { offset }
             .size(cellSizeDp)
-            .zIndex(if (isDragging) 20f else if (isHoverTarget) 5f else 0f)
+            .zIndex(if (isDragging) 20f else 0f)
             .graphicsLayer {
-                scaleX = if (isDragging) 1.07f else if (isHoverTarget) 0.96f else 1f
-                scaleY = if (isDragging) 1.07f else if (isHoverTarget) 0.96f else 1f
+                scaleX = scale
+                scaleY = scale
                 shadowElevation = if (isDragging) 18f else 0f
+                shape = tileShape
             }
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-            .then(
-                if (isHoverTarget) {
-                    Modifier.border(
-                        width = 2.5.dp,
-                        color = MaterialTheme.colorScheme.primary,
-                        shape = RoundedCornerShape(12.dp),
-                    )
-                } else {
-                    Modifier
-                },
+            .clip(tileShape)
+            .background(tokens.surface)
+            .border(
+                width = if (isDragging) 1.25.dp else 0.75.dp,
+                color = if (isDragging) tokens.accent else tokens.hairline,
+                shape = tileShape,
             )
             .clickable(enabled = !dragInteractionActive, onClick = onEditClick),
     ) {
@@ -296,112 +326,40 @@ private fun MediaGridTile(
         )
 
         if (item.type == ComposerMediaType.VIDEO) {
-            Icon(
-                imageVector = Icons.Rounded.PlayCircleFilled,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.9f),
+            Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .size(34.dp),
-            )
-        }
-
-        // Top-left order index badge (1..18)
-        Surface(
-            shape = RoundedCornerShape(6.dp),
-            color = if (isDragging) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.58f),
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(5.dp),
-        ) {
-            Text(
-                text = "${index + 1}",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-            )
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.42f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
         }
 
         if (!dragInteractionActive) {
-            Surface(
-                shape = CircleShape,
-                color = Color.Black.copy(alpha = 0.62f),
+            Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .size(22.dp)
+                    .padding(5.dp)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.58f))
                     .clickable(onClick = onRemoveClick),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "移除",
-                        tint = Color.White,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-            }
-        }
-
-        if (isHoverTarget) {
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 5.dp),
-            ) {
-                Text(
-                    text = "松手移至第 ${index + 1} 位",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "移除",
+                    tint = Color.White,
+                    modifier = Modifier.size(13.dp),
                 )
-            }
-        } else {
-            val typeTag = when (item.type) {
-                ComposerMediaType.GIF -> "GIF"
-                ComposerMediaType.LIVE_PHOTO -> "LIVE"
-                ComposerMediaType.VIDEO -> ComposerMediaStorage.formatDuration(item.durationMs)
-                ComposerMediaType.IMAGE -> null
-            }
-            if (typeTag != null) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (item.type == ComposerMediaType.LIVE_PHOTO) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-                    } else {
-                        Color.Black.copy(alpha = 0.65f)
-                    },
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(5.dp),
-                ) {
-                    Text(
-                        text = typeTag,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                    )
-                }
-            } else if (!isDragging) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color.Black.copy(alpha = 0.52f),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(5.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Edit,
-                        contentDescription = "编辑图片",
-                        tint = Color.White,
-                        modifier = Modifier
-                            .padding(3.dp)
-                            .size(12.dp),
-                    )
-                }
             }
         }
     }

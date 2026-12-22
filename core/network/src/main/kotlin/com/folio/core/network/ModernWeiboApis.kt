@@ -213,6 +213,27 @@ interface WeiboWebAjaxApi {
     @GET("ajax/side/hotSearch")
     suspend fun getHotSearch(): Response<ResponseBody>
 
+    @GET("ajax/statuses/mineBand")
+    suspend fun getHotSearchMine(): Response<ResponseBody>
+
+    @GET("ajax/statuses/entertainment")
+    suspend fun getHotSearchEntertainment(): Response<ResponseBody>
+
+    @GET("ajax/statuses/social")
+    suspend fun getHotSearchSocial(): Response<ResponseBody>
+
+    @GET("ajax/statuses/technology")
+    suspend fun getHotSearchTechnology(): Response<ResponseBody>
+
+    @GET("ajax/statuses/life")
+    suspend fun getHotSearchLife(): Response<ResponseBody>
+
+    @GET("ajax/statuses/sport")
+    suspend fun getHotSearchSport(): Response<ResponseBody>
+
+    @GET("ajax/statuses/acg")
+    suspend fun getHotSearchAcg(): Response<ResponseBody>
+
     @GET("ajax/feed/allGroups")
     suspend fun getAllGroups(
         @Query("is_new_segment") isNewSegment: Int = 1,

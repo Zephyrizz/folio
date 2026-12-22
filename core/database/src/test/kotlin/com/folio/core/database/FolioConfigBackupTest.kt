@@ -23,6 +23,11 @@ class FolioConfigBackupTest {
             MineMenuItemConfig("profile", "我的主页", group = 1, enabled = true),
             MineMenuItemConfig("accounts", "账号管理", group = 2, enabled = true, pinned = true),
         )
+        val customHotCategories = listOf(
+            HotSearchCategoryConfig("acg", enabled = true),
+            HotSearchCategoryConfig("realtime", enabled = true),
+            HotSearchCategoryConfig("mine", enabled = false),
+        )
         val prefs = FolioUserPreferences(
             themeMode = ThemeMode.DARK,
             dynamicColorEnabled = true,
@@ -62,6 +67,7 @@ class FolioConfigBackupTest {
             unreadPollingIntervalMinutes = 60,
             recordSearchHistory = false,
             showHotSearchInSearch = false,
+            hotSearchCategories = customHotCategories,
             browserTextZoom = 115,
             statusFontSizeSp = 19,
             mineMenuItems = customMine,
@@ -124,7 +130,39 @@ class FolioConfigBackupTest {
         assertEquals("某营销号", decrypted.blacklistRules[1].label)
         assertEquals("history", decrypted.preferences.mineMenuItems.first().id)
         assertEquals(false, decrypted.preferences.mineMenuItems.first().enabled)
+        assertEquals("acg", decrypted.preferences.hotSearchCategories[0].id)
+        assertEquals("realtime", decrypted.preferences.hotSearchCategories[1].id)
+        assertEquals("mine", decrypted.preferences.hotSearchCategories[2].id)
+        assertEquals(false, decrypted.preferences.hotSearchCategories[2].enabled)
+        assertEquals(8, decrypted.preferences.hotSearchCategories.size)
         assertEquals(CacheSizeLimit.MB_500.name, decrypted.preferences.cacheSizeLimit)
+    }
+
+    @Test
+    fun normalizeHotSearchCategoriesDeduplicatesDropsUnknownAndKeepsAtLeastOneVisible() {
+        val defaults = FolioUserPreferences.defaultHotSearchCategories()
+        assertEquals("realtime", defaults.first().id)
+        assertEquals(8, defaults.size)
+        assertTrue(defaults.none { it.id == "local" || it.id == "city" })
+
+        val normalized = FolioUserPreferences.normalizeHotSearchCategories(
+            listOf(
+                HotSearchCategoryConfig("unknown", enabled = true),
+                HotSearchCategoryConfig("sport", enabled = false),
+                HotSearchCategoryConfig("sport", enabled = true),
+                HotSearchCategoryConfig("mine", enabled = false),
+            ),
+        )
+        assertEquals(8, normalized.size)
+        assertEquals("sport", normalized[0].id)
+        assertEquals(false, normalized[0].enabled)
+        assertEquals("mine", normalized[1].id)
+        assertEquals("realtime", normalized[2].id)
+
+        val allHidden = defaults.map { it.copy(enabled = false) }
+        val safeguarded = FolioUserPreferences.normalizeHotSearchCategories(allHidden)
+        assertTrue(safeguarded.first().enabled)
+        assertEquals(1, safeguarded.count { it.enabled })
     }
 
     @Test(expected = BackupDecryptionException::class)
@@ -218,7 +256,7 @@ class FolioConfigBackupTest {
     @Test
     fun qualityAndVideoPreferencesResolveByWifiState() {
         assertEquals(2, ImageViewQuality.AUTO.resolveTier(isOnWifi = true))
-        assertEquals(0, ImageViewQuality.AUTO.resolveTier(isOnWifi = false))
+        assertEquals(1, ImageViewQuality.AUTO.resolveTier(isOnWifi = false))
         assertEquals(0, ImageViewQuality.STANDARD.resolveTier(isOnWifi = true))
         assertEquals(1, ImageViewQuality.HIGH.resolveTier(isOnWifi = false))
         assertEquals(2, ImageViewQuality.ORIGINAL.resolveTier(isOnWifi = false))
