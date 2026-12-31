@@ -66,6 +66,7 @@ import com.folio.core.network.WeiboUser
 import com.folio.core.ui.PageLoadState
 import com.folio.core.ui.FolioStateContainer
 import com.folio.core.ui.WeiboStatusCard
+import com.folio.core.ui.collectStateHoldingRouteMotion
 import com.folio.feature.discovery.profile.ShortcutHelper
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -78,7 +79,7 @@ fun SuperTopicListScreen(
     onOpenSuperTopic: (containerId: String, title: String) -> Unit,
     onOpenSearch: (String) -> Unit,
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val state by collectStateHoldingRouteMotion(viewModel.uiState)
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(Unit) {
@@ -238,7 +239,9 @@ fun SuperTopicDetailScreen(
     onOpenSearch: (String) -> Unit,
     onOpenLink: (String) -> Unit,
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val state by collectStateHoldingRouteMotion(viewModel.uiState) { held, incoming ->
+        held.essenceOnly != incoming.essenceOnly
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }

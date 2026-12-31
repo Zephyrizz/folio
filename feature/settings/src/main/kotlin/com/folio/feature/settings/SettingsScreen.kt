@@ -38,13 +38,11 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material.icons.rounded.Upload
-import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -125,12 +123,14 @@ fun SettingsScreen(
     onGalleryImageQualityChange: (ImageViewQuality) -> Unit,
     onSaveOriginalImageChange: (Boolean) -> Unit = {},
     onVideoQualityPrefChange: (VideoQualityPreference) -> Unit = {},
+    onShowMediaInfoBadgesChange: (Boolean) -> Unit = {},
     onDefaultCommentSortChange: (CommentSortPreference) -> Unit = {},
     onShowAuthorBadgeInCommentsChange: (Boolean) -> Unit = {},
     onOpenLinksExternalChange: (Boolean) -> Unit = {},
     onShowStatusDividersChange: (Boolean) -> Unit = {},
     onHideHotTabChange: (Boolean) -> Unit = {},
     onHapticsEnabledChange: (Boolean) -> Unit = {},
+    onPredictiveBackChange: (Boolean) -> Unit = {},
     onHomeSwipeModeChange: (HomeSwipeMode) -> Unit = {},
     onDoubleTapTopBarRefreshChange: (Boolean) -> Unit = {},
     onAutoRefreshOnLaunchChange: (Boolean) -> Unit = {},
@@ -273,13 +273,6 @@ fun SettingsScreen(
                             onClick = onOpenAccountManager,
                         )
                         FolioGroupedRow(
-                            title = "凭据硬件加密",
-                            subtitle = "Android Keystore + Tink AES-256 保护",
-                            leadingIcon = Icons.Rounded.VerifiedUser,
-                            trailingText = "已启用",
-                            showChevron = false,
-                        )
-                        FolioGroupedRow(
                             title = "本地黑名单",
                             leadingIcon = Icons.Rounded.Block,
                             trailingText = if (blacklistCount > 0) "$blacklistCount 条规则" else "未设置",
@@ -370,10 +363,10 @@ fun SettingsScreen(
 
                         FolioGroupedRow(
                             title = "壁纸动态取色",
-                            subtitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                "关闭时使用纯正画廊四阶色板"
-                            } else {
+                            subtitle = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                                 "需要 Android 12 及以上系统"
+                            } else {
+                                null
                             },
                             leadingIcon = Icons.Rounded.Palette,
                             showChevron = false,
@@ -391,14 +384,12 @@ fun SettingsScreen(
 
                         FolioGroupedRow(
                             title = "定制「我的」页入口",
-                            subtitle = "调整排序与隐藏不常用入口",
                             leadingIcon = Icons.Rounded.Tune,
                             onClick = { showMineEditor = true },
                         )
 
                         FolioGroupedRow(
                             title = "显示微博分割线",
-                            subtitle = "关闭后卡片之间保持纯粹画廊留白",
                             showChevron = false,
                             showDivider = expert,
                             trailingContent = {
@@ -412,7 +403,6 @@ fun SettingsScreen(
                         if (expert) {
                             FolioGroupedRow(
                                 title = "隐藏首页「热门」板块",
-                                subtitle = "开启后顶栏仅保留关注列表",
                                 showChevron = false,
                                 showDivider = false,
                                 trailingContent = {
@@ -441,18 +431,12 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "正文与转发字号",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                                    color = tokens.inkPrimary,
-                                )
-                                Text(
-                                    text = "原创正文与引用块同步缩放",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = tokens.inkSecondary,
-                                )
-                            }
+                            Text(
+                                text = "正文与转发字号",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                color = tokens.inkPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -540,18 +524,11 @@ fun SettingsScreen(
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "图片加载质量",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                                    color = tokens.inkPrimary,
-                                )
-                                Text(
-                                    text = "自动：Wi-Fi 下加载原画，移动数据下加载高清",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = tokens.inkSecondary,
-                                )
-                            }
+                            Text(
+                                text = "图片加载质量",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                color = tokens.inkPrimary,
+                            )
                             PillOptionRow(
                                 options = ImageViewQuality.entries,
                                 selected = preferences.galleryImageQuality,
@@ -566,7 +543,6 @@ fun SettingsScreen(
 
                         FolioGroupedRow(
                             title = "保存图片时默认保存原图",
-                            subtitle = "开启后无论浏览清晰度如何，保存时一律下载原图",
                             showChevron = false,
                             trailingContent = {
                                 FolioSwitch(
@@ -582,18 +558,11 @@ fun SettingsScreen(
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "视频默认清晰度",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                                    color = tokens.inkPrimary,
-                                )
-                                Text(
-                                    text = "自动：Wi-Fi 下优先高画质，移动数据下优先标清",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = tokens.inkSecondary,
-                                )
-                            }
+                            Text(
+                                text = "视频默认清晰度",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                color = tokens.inkPrimary,
+                            )
                             PillOptionRow(
                                 options = VideoQualityPreference.entries,
                                 selected = preferences.videoQualityPreference,
@@ -608,7 +577,6 @@ fun SettingsScreen(
 
                         FolioGroupedRow(
                             title = "搜索页显示实时热搜",
-                            subtitle = "关闭后搜索页仅显示搜索框与历史记录",
                             leadingIcon = Icons.Rounded.Search,
                             showChevron = false,
                             showDivider = expert,
@@ -739,13 +707,24 @@ fun SettingsScreen(
                             FolioHairlineDivider(modifier = Modifier.padding(start = 16.dp))
                             FolioGroupedRow(
                                 title = "评论区显示博主标识",
-                                subtitle = "在评论与楼中楼中用强调色小胶囊标出博主",
                                 showChevron = false,
-                                showDivider = false,
+                                showDivider = true,
                                 trailingContent = {
                                     FolioSwitch(
                                         checked = preferences.showAuthorBadgeInComments,
                                         onCheckedChange = onShowAuthorBadgeInCommentsChange,
+                                    )
+                                },
+                            )
+                            FolioGroupedRow(
+                                title = "缩略图显示媒体角标",
+                                subtitle = "在 GIF、Live 图与视频缩略图右下角显示类型或时长",
+                                showChevron = false,
+                                showDivider = false,
+                                trailingContent = {
+                                    FolioSwitch(
+                                        checked = preferences.showMediaInfoBadges,
+                                        onCheckedChange = onShowMediaInfoBadgesChange,
                                     )
                                 },
                             )
@@ -792,12 +771,22 @@ fun SettingsScreen(
 
                         FolioGroupedRow(
                             title = "震动反馈",
-                            subtitle = "关闭后禁用全应用线性马达触感反馈",
                             showChevron = false,
                             trailingContent = {
                                 FolioSwitch(
                                     checked = preferences.hapticsEnabled,
                                     onCheckedChange = onHapticsEnabledChange,
+                                )
+                            },
+                        )
+
+                        FolioGroupedRow(
+                            title = "预测式返回",
+                            showChevron = false,
+                            trailingContent = {
+                                FolioSwitch(
+                                    checked = preferences.predictiveBackEnabled,
+                                    onCheckedChange = onPredictiveBackChange,
                                 )
                             },
                         )
@@ -827,7 +816,6 @@ fun SettingsScreen(
 
                         FolioGroupedRow(
                             title = "下滑自动隐藏顶栏与底栏",
-                            subtitle = "上滑或回到顶部立即恢复",
                             showChevron = false,
                             trailingContent = {
                                 FolioSwitch(
@@ -839,7 +827,6 @@ fun SettingsScreen(
 
                         FolioGroupedRow(
                             title = "双击顶栏自动刷新",
-                            subtitle = "关闭后双击顶栏仅回到顶部",
                             showChevron = false,
                             trailingContent = {
                                 FolioSwitch(
@@ -865,7 +852,6 @@ fun SettingsScreen(
                         if (expert) {
                             FolioGroupedRow(
                                 title = "打开 App 时自动刷新",
-                                subtitle = "关闭后启动优先停留在上次缓存",
                                 showChevron = false,
                                 trailingContent = {
                                     FolioSwitch(
@@ -876,7 +862,6 @@ fun SettingsScreen(
                             )
                             FolioGroupedRow(
                                 title = "切换分组时自动刷新",
-                                subtitle = "关闭后优先显示该分组本地缓存",
                                 showChevron = false,
                                 trailingContent = {
                                     FolioSwitch(
@@ -909,7 +894,6 @@ fun SettingsScreen(
                             FolioHairlineDivider(modifier = Modifier.padding(start = 16.dp))
                             FolioGroupedRow(
                                 title = "长按点赞防误触",
-                                subtitle = "开启后需长按点赞图标触发，避免误点",
                                 showChevron = false,
                                 trailingContent = {
                                     FolioSwitch(
@@ -920,7 +904,6 @@ fun SettingsScreen(
                             )
                             FolioGroupedRow(
                                 title = "仅滑停时加载图片",
-                                subtitle = "快速滑动信息流时暂缓加载图片以省流",
                                 showChevron = false,
                                 trailingContent = {
                                     FolioSwitch(
@@ -931,7 +914,6 @@ fun SettingsScreen(
                             )
                             FolioGroupedRow(
                                 title = "正文页左右滑动切换 Tab",
-                                subtitle = "在转发 / 评论 / 赞之间横滑切换",
                                 showChevron = false,
                                 trailingContent = {
                                     FolioSwitch(
@@ -941,8 +923,7 @@ fun SettingsScreen(
                                 },
                             )
                             FolioGroupedRow(
-                                title = "信息流与正文显示快转按钮",
-                                subtitle = "一键快转当前微博",
+                                title = "信息流显示快转按钮",
                                 showChevron = false,
                                 trailingContent = {
                                     FolioSwitch(
@@ -977,7 +958,7 @@ fun SettingsScreen(
                             subtitle = if (preferences.unreadPollingEnabled && !notificationPermissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 "尚未授予系统通知权限 · 点击此处授权"
                             } else {
-                                "定期同步 @我 / 评论 / 赞 / 新粉丝"
+                                null
                             },
                             leadingIcon = Icons.Rounded.NotificationsActive,
                             showChevron = false,
@@ -997,7 +978,6 @@ fun SettingsScreen(
                         if (preferences.unreadPollingEnabled) {
                             FolioGroupedRow(
                                 title = "包含私聊未读提醒",
-                                subtitle = "同步检测新私信并通过通知栏提醒",
                                 showChevron = false,
                                 trailingContent = {
                                     FolioSwitch(
@@ -1095,7 +1075,7 @@ fun SettingsScreen(
                                 "网页 ${CacheStorageManager.formatBytes(breakdown.webCacheBytes)} · " +
                                 "临时 ${CacheStorageManager.formatBytes(breakdown.tempResidualBytes)}"
                         } else {
-                            "不会影响账号、草稿箱、黑名单、离线表情与设置"
+                            null
                         }
                         FolioGroupedRow(
                             title = "清理媒体与网页缓存",
@@ -1121,11 +1101,6 @@ fun SettingsScreen(
                                     text = "自动清理缓存上限",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
                                     color = tokens.inkPrimary,
-                                )
-                                Text(
-                                    text = "超限时启动自动裁剪最旧缓存；不清除账号与离线表情",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = tokens.inkSecondary,
                                 )
                                 PillOptionRow(
                                     options = CacheSizeLimit.entries,
@@ -1189,19 +1164,16 @@ fun SettingsScreen(
                     FolioGroupedCard {
                         FolioGroupedRow(
                             title = "导出加密配置",
-                            subtitle = "备份偏好设置、「我的」入口与黑名单（不含账号 Cookie）",
                             leadingIcon = Icons.Rounded.Upload,
                             onClick = { showExportPassphraseDialog = true },
                         )
                         FolioGroupedRow(
                             title = "导入加密配置",
-                            subtitle = "从 .foliobackup 文件还原换机或重装前的配置",
                             leadingIcon = Icons.Rounded.Download,
                             onClick = onRequestImportBackup,
                         )
                         FolioGroupedRow(
                             title = "自动检查更新",
-                            subtitle = "启动时每 24 小时静默检查一次 GitHub 新版本",
                             leadingIcon = Icons.Rounded.Update,
                             showChevron = false,
                             trailingContent = {
@@ -1213,10 +1185,10 @@ fun SettingsScreen(
                         )
                         FolioGroupedRow(
                             title = "检查更新",
-                            subtitle = if (isCheckingUpdate) {
-                                "正在检查 GitHub 最新版本…"
-                            } else {
-                                updateStatusText ?: "当前版本 $appVersionName · 点击检查新版本"
+                            subtitle = when {
+                                isCheckingUpdate -> "正在检查 GitHub 最新版本…"
+                                !updateStatusText.isNullOrBlank() -> updateStatusText
+                                else -> null
                             },
                             leadingIcon = Icons.Rounded.SystemUpdateAlt,
                             onClick = if (!isCheckingUpdate) onCheckUpdateNow else null,
@@ -1226,9 +1198,10 @@ fun SettingsScreen(
                             subtitle = if (aboutTapCount in 4..6) {
                                 "再连点 ${7 - aboutTapCount} 次开启诊断工具"
                             } else {
-                                "版本 $appVersionName · Android 16 (API 36) 合规架构"
+                                null
                             },
                             leadingIcon = Icons.Rounded.Info,
+                            trailingText = "v$appVersionName",
                             showChevron = false,
                             showDivider = false,
                             onClick = {

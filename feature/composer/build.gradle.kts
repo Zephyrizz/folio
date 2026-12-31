@@ -25,6 +25,12 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+
+    composeCompiler {
+        stabilityConfigurationFiles.add(
+            rootProject.layout.projectDirectory.file("compose_stability.conf"),
+        )
+    }
 }
 
 dependencies {

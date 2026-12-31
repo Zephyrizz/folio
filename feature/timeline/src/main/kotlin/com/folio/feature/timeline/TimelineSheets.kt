@@ -43,7 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.folio.core.ui.FolioModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -92,7 +92,7 @@ fun GroupPickerSheet(
 ) {
     val tokens = FolioDesign.tokens
     val haptics = rememberFolioHaptics()
-    ModalBottomSheet(
+    FolioModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = tokens.canvas,
         scrimColor = tokens.scrim,
@@ -182,7 +182,7 @@ fun BlacklistManagerSheet(
     var selectedType by remember { mutableStateOf(BlacklistRuleType.KEYWORD) }
     var inputText by remember { mutableStateOf("") }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    FolioModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -341,7 +341,7 @@ fun QuickSearchSheet(
     onFavoriteClick: (WeiboStatus) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    FolioModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

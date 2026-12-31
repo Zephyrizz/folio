@@ -1,7 +1,6 @@
 package com.folio.feature.composer
 
 import android.content.Context
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -77,8 +76,6 @@ fun DraftBoxScreen(
     onCreateNew: () -> Unit,
     onBack: () -> Unit,
 ) {
-    BackHandler { onBack() }
-
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }

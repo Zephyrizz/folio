@@ -2,7 +2,7 @@ package com.folio.feature.composer
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntOffsetAsState
-import androidx.compose.animation.core.tween
+import com.folio.core.ui.FolioMotion
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -201,7 +201,7 @@ fun DraggableMediaGrid(
                     val targetY = ((index / columns) * stepPx).roundToInt()
                     val animatedOffset by animateIntOffsetAsState(
                         targetValue = IntOffset(targetX, targetY),
-                        animationSpec = tween(durationMillis = 200, easing = FolioEaseOut),
+                        animationSpec = FolioMotion.chromeIntOffsetSpring(),
                         label = "mediaGridTileOffset",
                     )
 
@@ -237,7 +237,7 @@ fun DraggableMediaGrid(
                         x = ((addIndex % columns) * stepPx).roundToInt(),
                         y = ((addIndex / columns) * stepPx).roundToInt(),
                     ),
-                    animationSpec = tween(durationMillis = 200, easing = FolioEaseOut),
+                    animationSpec = FolioMotion.chromeIntOffsetSpring(),
                     label = "mediaGridAddOffset",
                 )
 
@@ -294,7 +294,7 @@ private fun MediaGridTile(
     val tileShape = RoundedCornerShape(10.dp)
     val scale by animateFloatAsState(
         targetValue = if (isDragging) 1.06f else 1f,
-        animationSpec = tween(durationMillis = 160, easing = FolioEaseOut),
+        animationSpec = FolioMotion.pressSpring(),
         label = "mediaTileDragScale",
     )
 

@@ -2,8 +2,20 @@ package com.folio.feature.timeline.detail
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,10 +28,12 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -66,8 +80,10 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.delay
@@ -78,6 +94,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -97,20 +114,29 @@ import com.folio.core.ui.FolioAuthorBadgePill
 import com.folio.core.ui.FolioDesign
 import com.folio.core.ui.FolioEaseOut
 import com.folio.core.ui.FolioHairlineDivider
+import com.folio.core.ui.FolioMotion
 import com.folio.core.ui.LocalMediaTransitionRegistry
+import com.folio.core.ui.LocalPageIsForeground
 import com.folio.core.ui.StatusMediaSection
 import com.folio.core.ui.WeiboRichText
+import com.folio.core.ui.XLikeActionCounter
+import com.folio.core.ui.collectStateHoldingRouteMotion
 import com.folio.core.ui.rememberFolioHaptics
+import com.folio.core.ui.rememberDirectionalTabSettle
+import com.folio.core.ui.rememberTactileBounceScale
 import com.folio.core.ui.folioHorizontalTabSwipe
 import com.folio.core.ui.folioMediaTransitionAnchor
 import com.folio.core.ui.folioRecessedWell
 import com.folio.core.ui.mediaTransitionKey
+import com.folio.core.ui.rememberDownsampledImageRequest
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun StatusDetailScreen(
     controller: StatusDetailController,
     currentAccountUid: String?,
+    currentAccountAvatarUrl: String? = null,
+    currentAccountName: String? = null,
     showFastRepost: Boolean,
     detailSwipeTabsEnabled: Boolean = true,
     isEmbeddedPane: Boolean,
@@ -135,7 +161,26 @@ fun StatusDetailScreen(
     onToast: (String) -> Unit,
     subCommentGalleryContent: @Composable (List<WeiboMediaItem>, Int, () -> Unit) -> Unit = { _, _, _ -> },
 ) {
-    val state by controller.uiState.collectAsStateWithLifecycle()
+    val state by collectStateHoldingRouteMotion(controller.uiState) { held, incoming ->
+        held.selectedTab != incoming.selectedTab ||
+            held.commentSortMode != incoming.commentSortMode ||
+            held.status.liked != incoming.status.liked ||
+            held.status.reposted != incoming.status.reposted ||
+            held.status.favorited != incoming.status.favorited ||
+            held.showCommentComposer != incoming.showCommentComposer ||
+            held.commentComposerTarget != incoming.commentComposerTarget ||
+            held.showRepostSheet != incoming.showRepostSheet ||
+            held.commentSentEpoch != incoming.commentSentEpoch ||
+            held.repostSentEpoch != incoming.repostSentEpoch ||
+            held.activeSubCommentRoot != incoming.activeSubCommentRoot ||
+            held.showEditHistorySheet != incoming.showEditHistorySheet ||
+            held.showBigBangSheet != incoming.showBigBangSheet ||
+            held.showTranslateSheet != incoming.showTranslateSheet ||
+            held.showSelfEditDialog != incoming.showSelfEditDialog ||
+            held.showVisibilityDialog != incoming.showVisibilityDialog ||
+            held.showDeleteConfirmDialog != incoming.showDeleteConfirmDialog ||
+            held.generatedLongImage != incoming.generatedLongImage
+    }
     val status = state.status
     val context = LocalContext.current
     val tokens = FolioDesign.tokens
@@ -147,9 +192,36 @@ fun StatusDetailScreen(
     )
     val detailAvatarShape = RoundedCornerShape(percent = reading.avatarCornerPercent)
     val isOwnPost = currentAccountUid != null && currentAccountUid == status.user.uid
+    val isPageForeground = LocalPageIsForeground.current
     var moreExpanded by remember { mutableStateOf(false) }
     var activeCommentMenuTarget by remember { mutableStateOf<WeiboComment?>(null) }
+    var commentDraftText by rememberSaveable(status.mid) { mutableStateOf("") }
+    var commentAlsoRepost by rememberSaveable(status.mid) { mutableStateOf(false) }
+    var repostDraftText by rememberSaveable(status.mid) { mutableStateOf("") }
+    var repostAlsoComment by rememberSaveable(status.mid) { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val backdropLayer = rememberGraphicsLayer()
+    var stageRootOffset by remember { mutableStateOf(Offset.Zero) }
+    val navBarBottomDp = with(LocalDensity.current) { WindowInsets.navigationBars.getBottom(this).toDp() }
+    val canvasColor = tokens.canvas
+
+    LaunchedEffect(state.commentSentEpoch) {
+        if (state.commentSentEpoch > 0L) {
+            commentDraftText = ""
+            commentAlsoRepost = false
+        }
+    }
+    LaunchedEffect(state.repostSentEpoch) {
+        if (state.repostSentEpoch > 0L) {
+            repostDraftText = ""
+            repostAlsoComment = false
+        }
+    }
+    LaunchedEffect(state.showRepostSheet, state.repostInitialText) {
+        if (state.showRepostSheet && state.repostInitialText.isNotBlank()) {
+            repostDraftText = state.repostInitialText
+        }
+    }
 
     val anchorId = state.anchorCommentId
     val anchorRootId = state.anchorRootCommentId
@@ -198,9 +270,9 @@ fun StatusDetailScreen(
         try {
             delay(120L)
             anchorHighlightAlpha.snapTo(0f)
-            anchorHighlightAlpha.animateTo(1f, tween(durationMillis = 160, easing = FolioEaseOut))
+            anchorHighlightAlpha.animateTo(1f, tween(durationMillis = FolioMotion.DurationHighlightIn, easing = FolioEaseOut))
             delay(320L)
-            anchorHighlightAlpha.animateTo(0f, tween(durationMillis = 720, easing = FolioEaseOut))
+            anchorHighlightAlpha.animateTo(0f, tween(durationMillis = FolioMotion.DurationHighlightOut, easing = FolioEaseOut))
         } finally {
             if (anchorHighlightAlpha.value > 0f) {
                 anchorHighlightAlpha.snapTo(0f)
@@ -267,11 +339,19 @@ fun StatusDetailScreen(
             }
     }
 
+    var subSheetGallery by remember { mutableStateOf<Pair<List<WeiboMediaItem>, Int>?>(null) }
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = tokens.canvas,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = {
             if (!isEmbeddedPane && snackbarHostState != null) {
-                SnackbarHost(hostState = snackbarHostState)
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .padding(bottom = 76.dp),
+                )
             }
         },
         topBar = {
@@ -433,57 +513,48 @@ fun StatusDetailScreen(
                 },
             )
         },
-        bottomBar = {
-            DetailBottomBar(
-                status = status,
-                showFastRepost = showFastRepost,
-                onCommentClick = { controller.openCommentComposer(null) },
-                onRepostClick = controller::openRepostSheet,
-                onFastRepostClick = {
-                    haptics.confirm()
-                    controller.submitRepost("", isFastRepost = true)
-                },
-                onLikeClick = {
-                    if (reading.longPressLikeEnabled) {
-                        onToast("已开启防误触，请长按点赞")
-                    } else {
-                        haptics.like()
-                        onToggleLike(status)
-                    }
-                },
-                onLikeLongClick = if (reading.longPressLikeEnabled) {
-                    {
-                        haptics.like()
-                        onToggleLike(status)
-                    }
-                } else {
-                    null
-                },
-            )
-        },
     ) { innerPadding ->
         val tabEntries = StatusDetailTab.entries
         val currentTabIndex = state.selectedTab.ordinal
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .folioHorizontalTabSwipe(
-                    enabled = detailSwipeTabsEnabled,
-                    canSwipePrev = currentTabIndex > 0,
-                    canSwipeNext = currentTabIndex < tabEntries.lastIndex,
-                    onSwipePrev = {
-                        haptics.tick()
-                        controller.selectTab(tabEntries[currentTabIndex - 1])
+        val (tabSettleOffsetDp, tabSettleAlpha) = rememberDirectionalTabSettle(currentTabIndex)
+        val tabBodyDensity = LocalDensity.current
+        val tabBodyModifier = Modifier.graphicsLayer {
+            translationX = with(tabBodyDensity) { tabSettleOffsetDp.dp.toPx() }
+            alpha = tabSettleAlpha
+        }
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { coords -> stageRootOffset = coords.positionInRoot() }
+                    .drawWithContent {
+                        backdropLayer.record {
+                            drawRect(canvasColor)
+                            this@drawWithContent.drawContent()
+                        }
+                        drawLayer(backdropLayer)
                     },
-                    onSwipeNext = {
-                        haptics.tick()
-                        controller.selectTab(tabEntries[currentTabIndex + 1])
-                    },
-                ),
-            contentPadding = PaddingValues(bottom = 28.dp),
-        ) {
+            ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = innerPadding.calculateTopPadding())
+                        .folioHorizontalTabSwipe(
+                            enabled = detailSwipeTabsEnabled,
+                            canSwipePrev = currentTabIndex > 0,
+                            canSwipeNext = currentTabIndex < tabEntries.lastIndex,
+                            onSwipePrev = {
+                                haptics.tick()
+                                controller.selectTab(tabEntries[currentTabIndex - 1])
+                            },
+                            onSwipeNext = {
+                                haptics.tick()
+                                controller.selectTab(tabEntries[currentTabIndex + 1])
+                            },
+                        ),
+                    contentPadding = PaddingValues(bottom = navBarBottomDp + 88.dp),
+                ) {
             // 1. Author + Meta (Time / Source / IP) + Edited Badge + Rich Body + Media + Retweet
             item(key = "detail_header_body") {
                 Column(
@@ -506,8 +577,9 @@ fun StatusDetailScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             if (status.user.avatarUrl.isNotBlank()) {
+                                val avatarPx = with(LocalDensity.current) { 44.dp.roundToPx() }
                                 AsyncImage(
-                                    model = status.user.avatarUrl,
+                                    model = rememberDownsampledImageRequest(status.user.avatarUrl, avatarPx),
                                     contentDescription = status.user.screenName,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize(),
@@ -760,7 +832,7 @@ fun StatusDetailScreen(
                 StatusDetailTab.COMMENTS -> {
                     item(key = "comment_sort_bar") {
                         Column(
-                            modifier = Modifier
+                            modifier = tabBodyModifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -813,7 +885,7 @@ fun StatusDetailScreen(
                         state.commentsLoading && state.comments.isEmpty() -> {
                             item(key = "comments_loading") {
                                 Box(
-                                    modifier = Modifier
+                                    modifier = tabBodyModifier
                                         .fillMaxWidth()
                                         .height(160.dp),
                                     contentAlignment = Alignment.Center,
@@ -823,7 +895,7 @@ fun StatusDetailScreen(
                         !state.commentsError.isNullOrBlank() && state.comments.isEmpty() -> {
                             item(key = "comments_error") {
                                 Column(
-                                    modifier = Modifier
+                                    modifier = tabBodyModifier
                                         .fillMaxWidth()
                                         .padding(24.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -837,7 +909,7 @@ fun StatusDetailScreen(
                         state.comments.isEmpty() -> {
                             item(key = "comments_empty") {
                                 Box(
-                                    modifier = Modifier
+                                    modifier = tabBodyModifier
                                         .fillMaxWidth()
                                         .padding(32.dp),
                                     contentAlignment = Alignment.Center,
@@ -871,7 +943,7 @@ fun StatusDetailScreen(
                                     }
                                 }
                             }
-                            items(state.comments, key = { it.id }) { comment ->
+                            items(state.comments, key = { it.id }, contentType = { "comment" }) { comment ->
                                 val isAnchored = anchorKey != null &&
                                     matchesAnchoredComment(comment, anchorId, anchorRootId)
                                 CommentRowItem(
@@ -921,19 +993,19 @@ fun StatusDetailScreen(
                 StatusDetailTab.REPOSTS -> {
                     when {
                         state.repostsLoading && state.reposts.isEmpty() -> item(key = "reposts_loading") {
-                            Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                            Box(tabBodyModifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator()
                             }
                         }
                         state.reposts.isEmpty() -> item(key = "reposts_empty") {
-                            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                            Box(tabBodyModifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                                 Text(state.repostsError ?: "暂无转发记录", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                         else -> {
-                            items(state.reposts, key = { it.mid }) { rp ->
+                            items(state.reposts, key = { it.mid }, contentType = { "repost" }) { rp ->
                                 Column(
-                                    modifier = Modifier
+                                    modifier = tabBodyModifier
                                         .fillMaxWidth()
                                         .clickable { onOpenRetweet(rp) }
                                         .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -982,17 +1054,17 @@ fun StatusDetailScreen(
                 StatusDetailTab.LIKES -> {
                     when {
                         state.likesLoading && state.likesUsers.isEmpty() -> item(key = "likes_loading") {
-                            Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                            Box(tabBodyModifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator()
                             }
                         }
                         state.likesUsers.isEmpty() -> item(key = "likes_empty") {
-                            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                            Box(tabBodyModifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                                 Text(state.likesError ?: "暂无点赞用户", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                         else -> {
-                            items(state.likesUsers, key = { it.uid }) { user ->
+                            items(state.likesUsers, key = { it.uid }, contentType = { "like_user" }) { user ->
                                 LikeUserRow(
                                     user = user,
                                     onClick = { onOpenUserProfile(user) },
@@ -1012,11 +1084,134 @@ fun StatusDetailScreen(
                     }
                 }
             }
+                }
+            }
+            val isRepostMode = state.showRepostSheet
+            val capsuleExpanded = state.showCommentComposer || state.showRepostSheet
+            val (commentCollapsedText, commentIsDraft) = remember(
+                commentDraftText,
+                state.commentComposerTarget?.user?.screenName,
+            ) {
+                formatCollapsedCapsulePreview(
+                    draftText = commentDraftText,
+                    replyTargetName = state.commentComposerTarget?.user?.screenName,
+                    defaultPlaceholder = "写评论…",
+                )
+            }
+            val activeQuotePrefix = when {
+                isRepostMode -> "转发 @${status.user.screenName}："
+                state.commentComposerTarget != null -> "@${state.commentComposerTarget?.user?.screenName.orEmpty()}："
+                else -> null
+            }
+            val activeQuoteBody = when {
+                isRepostMode -> status.textPlain
+                state.commentComposerTarget != null -> state.commentComposerTarget?.textPlain
+                else -> null
+            }
+            FolioCommentCapsuleOverlay(
+                expanded = capsuleExpanded,
+                text = if (isRepostMode) repostDraftText else commentDraftText,
+                onTextChange = { next ->
+                    if (isRepostMode) repostDraftText = next else commentDraftText = next
+                },
+                alsoToggleLabel = if (isRepostMode) "同时评论" else "同时转发",
+                alsoChecked = if (isRepostMode) repostAlsoComment else commentAlsoRepost,
+                onAlsoCheckedChange = { next ->
+                    if (isRepostMode) repostAlsoComment = next else commentAlsoRepost = next
+                },
+                quotePrefix = activeQuotePrefix,
+                quoteBody = activeQuoteBody,
+                quoteIsRepost = isRepostMode,
+                canClearQuote = !isRepostMode && state.commentComposerTarget != null,
+                onClearQuote = controller::clearCommentComposerTarget,
+                collapsedTextOverride = commentCollapsedText,
+                collapsedIsDraftOverride = commentIsDraft,
+                collapsedPlaceholder = "写评论…",
+                expandedPlaceholder = when {
+                    isRepostMode -> "说说转发理由（留空直接转发）…"
+                    state.commentComposerTarget == null -> "友善评论，表达观点…"
+                    else -> "回复 @${state.commentComposerTarget?.user?.screenName.orEmpty()}…"
+                },
+                currentAccountAvatarUrl = currentAccountAvatarUrl,
+                currentAccountName = currentAccountName,
+                allowEmptySubmit = isRepostMode,
+                submitLabel = when {
+                    isRepostMode && state.repostSubmitting -> "转发中"
+                    isRepostMode -> "转发"
+                    state.commentSubmitting -> "发送中"
+                    state.commentComposerTarget != null -> "回复"
+                    else -> "发送"
+                },
+                isSubmitting = if (isRepostMode) state.repostSubmitting else state.commentSubmitting,
+                focusTriggerKey = if (isRepostMode) "repost" else (state.commentComposerTarget?.id ?: "comment"),
+                backdropLayer = backdropLayer,
+                stageRootOffsetProvider = { stageRootOffset },
+                showCollapsedActions = true,
+                isLiked = status.liked,
+                likeBounceKey = status.mid,
+                onExpand = { controller.openCommentComposer(state.commentComposerTarget) },
+                onDismiss = {
+                    if (isRepostMode) {
+                        controller.closeRepostSheet()
+                    } else {
+                        controller.closeCommentComposer()
+                    }
+                },
+                onSubmit = {
+                    if (isRepostMode) {
+                        controller.submitRepost(
+                            content = repostDraftText,
+                            isFastRepost = false,
+                            alsoComment = repostAlsoComment,
+                        )
+                    } else {
+                        controller.submitComment(
+                            text = commentDraftText,
+                            alsoRepost = commentAlsoRepost,
+                            replyTo = state.commentComposerTarget,
+                        )
+                    }
+                },
+                onOpenFullComposer = {
+                    if (isRepostMode) {
+                        val draft = repostDraftText
+                        controller.closeRepostSheet()
+                        onOpenFullRepostComposer(status, draft)
+                    } else {
+                        val draft = commentDraftText
+                        val target = state.commentComposerTarget
+                        controller.closeCommentComposer()
+                        onOpenFullCommentComposer(status, target, draft)
+                    }
+                },
+                onRepostClick = { controller.openRepostSheet("") },
+                onFastRepostClick = {
+                    haptics.confirm()
+                    controller.submitRepost("", isFastRepost = true)
+                },
+                onLikeClick = {
+                    if (reading.longPressLikeEnabled) {
+                        onToast("已开启防误触，请长按点赞")
+                    } else {
+                        haptics.like()
+                        onToggleLike(status)
+                    }
+                },
+                onLikeLongClick = if (reading.longPressLikeEnabled) {
+                    {
+                        haptics.like()
+                        onToggleLike(status)
+                    }
+                } else {
+                    null
+                },
+                enableBackHandler = isPageForeground && state.activeSubCommentRoot == null,
+                imeAlreadyLiftedByHost = false,
+            )
         }
     }
 
-    // Sub-sheets & Dialogs
-    var subSheetGallery by remember { mutableStateOf<Pair<List<WeiboMediaItem>, Int>?>(null) }
+    // In-window Sub-comments sheet stays mounted behind pushed pages (zero vanish/re-open on return)
     state.activeSubCommentRoot?.let { root ->
         SubCommentsSheet(
             rootComment = root,
@@ -1026,35 +1221,35 @@ fun StatusDetailScreen(
             isLoading = state.subCommentsLoading,
             hasMore = state.subCommentsHasMore,
             loadMoreError = state.subCommentsLoadMoreError,
+            currentAccountAvatarUrl = currentAccountAvatarUrl,
+            currentAccountName = currentAccountName,
+            isSubmitting = state.commentSubmitting,
+            commentSentEpoch = state.commentSentEpoch,
+            isPageForeground = isPageForeground,
             onLoadMore = { controller.loadSubComments(reset = false) },
-            onReplyClick = { target -> controller.openCommentComposer(target) },
+            onSubmitReply = { target, txt, alsoRepost ->
+                controller.submitComment(txt, alsoRepost = alsoRepost, replyTo = target)
+            },
+            onOpenFullReplyComposer = { target, draft ->
+                controller.closeSubComments()
+                onOpenFullCommentComposer(status, target, draft)
+            },
             onLikeClick = { target ->
                 haptics.like()
                 controller.toggleCommentLike(target)
             },
             onCommentLongPress = { target -> activeCommentMenuTarget = target },
             onOpenPic = { pic -> subSheetGallery = listOf(pic) to 0 },
-            onUserClick = { user ->
-                controller.closeSubComments()
-                onOpenUserProfile(user)
-            },
-            onMentionClick = { nick ->
-                controller.closeSubComments()
-                onOpenMention(nick)
-            },
-            onTopicClick = { topic ->
-                controller.closeSubComments()
-                onOpenTopic(topic)
-            },
-            onLinkClick = onOpenLink?.let { openLink ->
-                { url ->
-                    controller.closeSubComments()
-                    openLink(url)
-                }
-            },
+            onUserClick = onOpenUserProfile,
+            onMentionClick = onOpenMention,
+            onTopicClick = onOpenTopic,
+            onLinkClick = onOpenLink,
             onDismiss = controller::closeSubComments,
         )
     }
+    }
+
+    // Other modal sheets & dialogs (rendered above in-window SubCommentsSheet)
     var pendingDeleteComment by remember { mutableStateOf<WeiboComment?>(null) }
     activeCommentMenuTarget?.let { target ->
         val canDelete = !currentAccountUid.isNullOrBlank() &&
@@ -1159,33 +1354,6 @@ fun StatusDetailScreen(
         )
     }
 
-    if (state.showCommentComposer) {
-        CommentComposerSheet(
-            replyTo = state.commentComposerTarget,
-            isSubmitting = state.commentSubmitting,
-            onSubmit = { text, alsoRepost -> controller.submitComment(text, alsoRepost = alsoRepost) },
-            onOpenFullComposer = { draftText ->
-                onOpenFullCommentComposer(status, state.commentComposerTarget, draftText)
-            },
-            onDismiss = controller::closeCommentComposer,
-        )
-    }
-
-    if (state.showRepostSheet) {
-        RepostComposerSheet(
-            authorName = status.user.screenName,
-            initialText = state.repostInitialText,
-            isSubmitting = state.repostSubmitting,
-            onSubmitRepost = { txt, alsoComment ->
-                controller.submitRepost(txt, isFastRepost = false, alsoComment = alsoComment)
-            },
-            onOpenFullComposer = { draftText ->
-                onOpenFullRepostComposer(status, draftText)
-            },
-            onDismiss = controller::closeRepostSheet,
-        )
-    }
-
     if (state.showSelfEditDialog) {
         SelfEditStatusDialog(
             initialText = status.textPlain,
@@ -1219,34 +1387,80 @@ private fun DetailTabStrip(
     onSelectTab: (StatusDetailTab) -> Unit,
 ) {
     val tokens = FolioDesign.tokens
+    val density = LocalDensity.current
+    var repostCenterPx by remember { mutableFloatStateOf(0f) }
+    var commentCenterPx by remember { mutableFloatStateOf(0f) }
+    var likeCenterPx by remember { mutableFloatStateOf(0f) }
+
+    val targetCenterPx = when (selectedTab) {
+        StatusDetailTab.REPOSTS -> repostCenterPx
+        StatusDetailTab.COMMENTS -> commentCenterPx
+        StatusDetailTab.LIKES -> likeCenterPx
+    }
+    val indicatorWidth = 28.dp
+    val targetIndicatorX = if (targetCenterPx > 0f) {
+        with(density) { targetCenterPx.toDp() - indicatorWidth / 2 }
+    } else {
+        0.dp
+    }
+    val animatedIndicatorX by animateDpAsState(
+        targetValue = targetIndicatorX,
+        animationSpec = FolioMotion.pagerDpSpring(),
+        label = "detailTabIndicatorX",
+    )
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 6.dp),
     ) {
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = tokens.gutter),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            DetailTabItem(
-                label = if (repostsCount > 0) "转发 $repostsCount" else "转发",
-                selected = selectedTab == StatusDetailTab.REPOSTS,
-                onClick = { onSelectTab(StatusDetailTab.REPOSTS) },
-            )
-            Spacer(modifier = Modifier.width(24.dp))
-            DetailTabItem(
-                label = if (commentsCount > 0) "评论 $commentsCount" else "评论",
-                selected = selectedTab == StatusDetailTab.COMMENTS,
-                onClick = { onSelectTab(StatusDetailTab.COMMENTS) },
-            )
-            Spacer(modifier = Modifier.weight(1f))
-            DetailTabItem(
-                label = if (likesCount > 0) "赞 $likesCount" else "赞",
-                selected = selectedTab == StatusDetailTab.LIKES,
-                onClick = { onSelectTab(StatusDetailTab.LIKES) },
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DetailTabItem(
+                    label = if (repostsCount > 0) "转发 $repostsCount" else "转发",
+                    selected = selectedTab == StatusDetailTab.REPOSTS,
+                    onClick = { onSelectTab(StatusDetailTab.REPOSTS) },
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        repostCenterPx = coords.positionInParent().x + coords.size.width / 2f
+                    },
+                )
+                Spacer(modifier = Modifier.width(24.dp))
+                DetailTabItem(
+                    label = if (commentsCount > 0) "评论 $commentsCount" else "评论",
+                    selected = selectedTab == StatusDetailTab.COMMENTS,
+                    onClick = { onSelectTab(StatusDetailTab.COMMENTS) },
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        commentCenterPx = coords.positionInParent().x + coords.size.width / 2f
+                    },
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                DetailTabItem(
+                    label = if (likesCount > 0) "赞 $likesCount" else "赞",
+                    selected = selectedTab == StatusDetailTab.LIKES,
+                    onClick = { onSelectTab(StatusDetailTab.LIKES) },
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        likeCenterPx = coords.positionInParent().x + coords.size.width / 2f
+                    },
+                )
+            }
+            if (targetCenterPx > 0f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .offset(x = animatedIndicatorX)
+                        .width(indicatorWidth)
+                        .height(2.dp)
+                        .clip(CircleShape)
+                        .background(tokens.inkPrimary),
+                )
+            }
         }
         FolioHairlineDivider()
     }
@@ -1257,10 +1471,16 @@ private fun DetailTabItem(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val tokens = FolioDesign.tokens
+    val textColor by animateColorAsState(
+        targetValue = if (selected) tokens.inkPrimary else tokens.inkSecondary,
+        animationSpec = FolioMotion.colorSpec(),
+        label = "detailTabTextColor",
+    )
     Column(
-        modifier = Modifier
+        modifier = modifier
             .clickable(onClick = onClick)
             .padding(top = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1271,15 +1491,8 @@ private fun DetailTabItem(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 fontFeatureSettings = "tnum",
             ),
-            color = if (selected) tokens.inkPrimary else tokens.inkSecondary,
-            modifier = Modifier.padding(bottom = 10.dp),
-        )
-        Box(
-            modifier = Modifier
-                .width(28.dp)
-                .height(2.dp)
-                .clip(CircleShape)
-                .background(if (selected) tokens.inkPrimary else Color.Transparent),
+            color = textColor,
+            modifier = Modifier.padding(bottom = 12.dp),
         )
     }
 }
@@ -1355,8 +1568,9 @@ private fun CommentRowItem(
             contentAlignment = Alignment.Center,
         ) {
             if (comment.user.avatarUrl.isNotBlank()) {
+                val avatarPx = with(LocalDensity.current) { 36.dp.roundToPx() }
                 AsyncImage(
-                    model = comment.user.avatarUrl,
+                    model = rememberDownsampledImageRequest(comment.user.avatarUrl, avatarPx),
                     contentDescription = comment.user.screenName,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -1422,34 +1636,21 @@ private fun CommentRowItem(
                     }
                 }
 
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .then(
-                            if (onLikeLongClick != null) {
-                                Modifier.combinedClickable(onClick = onLikeClick, onLongClick = onLikeLongClick)
-                            } else {
-                                Modifier.clickable(onClick = onLikeClick)
-                            },
-                        )
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Icon(
-                        imageVector = if (comment.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                        contentDescription = "赞评论",
-                        tint = if (comment.liked) tokens.semanticRed else tokens.inkSecondary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    if (comment.likeCount > 0) {
-                        Text(
-                            text = comment.likeCount.toString(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (comment.liked) tokens.semanticRed else tokens.inkSecondary,
-                        )
-                    }
-                }
+                XLikeActionCounter(
+                    liked = comment.liked,
+                    count = comment.likeCount,
+                    itemKey = comment.id,
+                    formatter = { it.toString() },
+                    onClick = onLikeClick,
+                    onLongClick = onLikeLongClick,
+                    activeIcon = Icons.Rounded.Favorite,
+                    inactiveIcon = Icons.Outlined.FavoriteBorder,
+                    iconSize = 16.dp,
+                    burstScale = 0.82f,
+                    fallbackLabel = null,
+                    contentDescription = "赞评论",
+                    textStyle = MaterialTheme.typography.labelSmall,
+                )
             }
 
             if (comment.textPlain.isNotBlank()) {
@@ -1561,8 +1762,9 @@ private fun LikeUserRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (user.avatarUrl.isNotBlank()) {
+            val avatarPx = with(LocalDensity.current) { 36.dp.roundToPx() }
             AsyncImage(
-                model = user.avatarUrl,
+                model = rememberDownsampledImageRequest(user.avatarUrl, avatarPx),
                 contentDescription = user.screenName,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -1595,87 +1797,6 @@ private fun LikeUserRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DetailBottomBar(
-    status: WeiboStatus,
-    showFastRepost: Boolean,
-    onCommentClick: () -> Unit,
-    onRepostClick: () -> Unit,
-    onFastRepostClick: () -> Unit,
-    onLikeClick: () -> Unit,
-    onLikeLongClick: (() -> Unit)? = null,
-) {
-    val tokens = FolioDesign.tokens
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(tokens.canvas),
-    ) {
-        FolioHairlineDivider()
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = tokens.gutter, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(40.dp)
-                    .clip(CircleShape)
-                    .background(tokens.surface)
-                    .border(0.75.dp, tokens.hairline, CircleShape)
-                    .clickable(onClick = onCommentClick)
-                    .padding(horizontal = 16.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Text(
-                    text = "写评论…",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = tokens.inkSecondary,
-                )
-            }
-            if (showFastRepost) {
-                IconButton(onClick = onFastRepostClick) {
-                    Icon(
-                        imageVector = Icons.Rounded.Bolt,
-                        contentDescription = "快转",
-                        tint = tokens.inkSecondary,
-                    )
-                }
-            }
-            IconButton(onClick = onRepostClick) {
-                Icon(
-                    imageVector = Icons.Outlined.Repeat,
-                    contentDescription = "转发",
-                    tint = tokens.inkSecondary,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .then(
-                        if (onLikeLongClick != null) {
-                            Modifier.combinedClickable(onClick = onLikeClick, onLongClick = onLikeLongClick)
-                        } else {
-                            Modifier.clickable(onClick = onLikeClick)
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = if (status.liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
-                    contentDescription = "点赞",
-                    tint = if (status.liked) tokens.semanticRed else tokens.inkSecondary,
                 )
             }
         }

@@ -1,21 +1,10 @@
 package com.folio.feature.timeline
 
+import android.os.Build
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,6 +13,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -89,7 +79,9 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -103,6 +95,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -121,7 +114,12 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
+import coil3.size.Precision
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -150,13 +148,19 @@ import com.folio.core.ui.FolioFrostedDockBackdrop
 import com.folio.core.ui.FolioFrostedSurfaceBackdrop
 import com.folio.core.ui.FolioHairlineDivider
 import com.folio.core.ui.FolioMotion
+import com.folio.core.ui.FolioPageStyle
+import com.folio.core.ui.FolioPredictiveStack
 import com.folio.core.ui.FolioStateContainer
+import com.folio.core.ui.LocalPredictiveBackEnabled
 import com.folio.core.ui.WeiboStatusCard
+import com.folio.core.ui.computePopoverMotionFrame
+import com.folio.core.ui.popoverDismissLaunchVelocity
+import com.folio.core.ui.statusCardContentType
 import com.folio.core.ui.rememberFolioHaptics
 import com.folio.core.ui.folioDockActivePill
 import com.folio.core.ui.folioFrostedDockShadow
 import com.folio.core.ui.folioFrostedSurfaceShadow
-import com.folio.core.ui.folioHorizontalTabSwipe
+import com.folio.core.ui.folioPageBackdrop
 import com.folio.core.ui.folioRaisedSurface
 import com.folio.core.ui.mediaTransitionKey
 import com.folio.feature.auth.AccountManagerSheet
@@ -171,11 +175,15 @@ import com.folio.feature.timeline.chat.StartDirectMessageSheet
 import com.folio.feature.timeline.detail.BrowseHistorySheet
 import com.folio.feature.timeline.detail.LongArticleReaderScreen
 import com.folio.feature.timeline.detail.StatusDetailScreen
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private enum class BottomDockTab(val index: Int, val label: String) {
@@ -211,6 +219,7 @@ fun HomeScreen(
     onToggleUnreadPolling: (enabled: Boolean, intervalMinutes: Int) -> Unit = { _, _ -> },
     renderFullscreenMediaOverlays: Boolean = true,
     onMoveTaskToBack: () -> Unit,
+    onExitApp: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val dmState by viewModel.dmState.collectAsStateWithLifecycle()
@@ -303,6 +312,15 @@ fun HomeScreen(
         initialPage = activeDockTab.index,
         pageCount = { 3 },
     )
+    val feedSubPageCount = if (state.preferences.hideHotTab) 1 else 2
+    val feedSubPagerState = rememberPagerState(
+        initialPage = if (state.selectedTab == HomeTab.HOT && !state.preferences.hideHotTab) 1 else 0,
+        pageCount = { feedSubPageCount },
+    )
+    val notifSubPagerState = rememberPagerState(
+        initialPage = if (dmState.selectedSubTab == NotificationSubTab.DIRECT_MESSAGES) 1 else 0,
+        pageCount = { 2 },
+    )
 
     fun listStateFor(tab: HomeTab): LazyListState = when (tab) {
         HomeTab.WEIBO -> weiboListState
@@ -370,7 +388,56 @@ fun HomeScreen(
         if (homePagerState.currentPage != activeDockTab.index && !homePagerState.isScrollInProgress) {
             homePagerState.animateScrollToPage(
                 page = activeDockTab.index,
-                animationSpec = tween(FolioMotion.DurationPage, easing = FolioEaseOut),
+                animationSpec = FolioMotion.pagerSpring(),
+            )
+        }
+    }
+
+    // Sync feed sub-tab (关注 / 热门) <-> real HorizontalPager
+    LaunchedEffect(feedSubPagerState) {
+        snapshotFlow { feedSubPagerState.settledPage }
+            .distinctUntilChanged()
+            .drop(1)
+            .collect { settled ->
+                if (state.selectedTab == HomeTab.MESSAGE || mineTabSelected) return@collect
+                val target = if (settled == 1 && !state.preferences.hideHotTab) HomeTab.HOT else HomeTab.WEIBO
+                if (state.selectedTab != target) {
+                    currentHaptics.tick()
+                    val ls = listStateFor(state.selectedTab)
+                    viewModel.selectTab(target, ls.firstVisibleItemIndex, ls.firstVisibleItemScrollOffset)
+                }
+            }
+    }
+    val targetFeedSubPage = if (state.selectedTab == HomeTab.HOT && !state.preferences.hideHotTab) 1 else 0
+    LaunchedEffect(targetFeedSubPage, feedSubPageCount) {
+        val safeTarget = targetFeedSubPage.coerceIn(0, feedSubPageCount - 1)
+        if (feedSubPagerState.currentPage != safeTarget && !feedSubPagerState.isScrollInProgress) {
+            feedSubPagerState.animateScrollToPage(
+                page = safeTarget,
+                animationSpec = FolioMotion.pagerSpring(),
+            )
+        }
+    }
+
+    // Sync notification sub-tab (通知 / 私聊) <-> real HorizontalPager
+    LaunchedEffect(notifSubPagerState) {
+        snapshotFlow { notifSubPagerState.settledPage }
+            .distinctUntilChanged()
+            .drop(1)
+            .collect { settled ->
+                val target = if (settled == 1) NotificationSubTab.DIRECT_MESSAGES else NotificationSubTab.NOTICES
+                if (dmState.selectedSubTab != target) {
+                    currentHaptics.tick()
+                    viewModel.selectNotificationSubTab(target)
+                }
+            }
+    }
+    val targetNotifSubPage = if (dmState.selectedSubTab == NotificationSubTab.DIRECT_MESSAGES) 1 else 0
+    LaunchedEffect(targetNotifSubPage) {
+        if (notifSubPagerState.currentPage != targetNotifSubPage && !notifSubPagerState.isScrollInProgress) {
+            notifSubPagerState.animateScrollToPage(
+                page = targetNotifSubPage,
+                animationSpec = FolioMotion.pagerSpring(),
             )
         }
     }
@@ -500,13 +567,14 @@ fun HomeScreen(
             if (homePagerState.currentPage != dockTab.index) {
                 homePagerState.animateScrollToPage(
                     page = dockTab.index,
-                    animationSpec = tween(FolioMotion.DurationPage, easing = FolioEaseOut),
+                    animationSpec = FolioMotion.pagerSpring(),
                 )
             }
         }
     }
 
-    // Classic Share Back chain coordinated with Android 16 Predictive Back
+    // Classic Share Back chain coordinated with Android 16 Predictive Back & runtime toggle
+    val predictiveBackEnabled = LocalPredictiveBackEnabled.current
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
     var armedForSystemExit by remember { mutableStateOf(false) }
 
@@ -522,13 +590,17 @@ fun HomeScreen(
         state.activeArticleUrl != null ||
         state.showHistorySheet
 
+    val allowSystemHomeBack = predictiveBackEnabled && (
+        (state.preferences.homeBackToBackground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ||
+            (!state.preferences.homeBackToBackground && armedForSystemExit)
+        )
+
     val interceptBack = state.webLoginMode == null && !hasFullscreenDetailOrOverlay && (
         groupPopoverOpen ||
             state.showGroupPicker ||
             mineTabSelected ||
             state.selectedTab != HomeTab.WEIBO ||
-            state.preferences.homeBackToBackground ||
-            !armedForSystemExit
+            !allowSystemHomeBack
         )
 
     BackHandler(enabled = interceptBack) {
@@ -548,11 +620,15 @@ fun HomeScreen(
                 val ls = listStateFor(state.selectedTab)
                 viewModel.selectTab(HomeTab.WEIBO, ls.firstVisibleItemIndex, ls.firstVisibleItemScrollOffset)
             }
-            state.preferences.homeBackToBackground -> viewModel.moveTaskToBack()
+            state.preferences.homeBackToBackground -> onMoveTaskToBack()
             else -> {
                 val now = System.currentTimeMillis()
                 if (now - lastBackPressMs <= 2000L) {
-                    armedForSystemExit = true
+                    if (predictiveBackEnabled) {
+                        armedForSystemExit = true
+                    } else {
+                        onExitApp()
+                    }
                 } else {
                     lastBackPressMs = now
                     armedForSystemExit = true
@@ -563,6 +639,8 @@ fun HomeScreen(
             }
         }
     }
+
+    val detailCoverDepthState = remember { mutableFloatStateOf(0f) }
 
     Box(
         modifier = Modifier
@@ -577,7 +655,20 @@ fun HomeScreen(
                 val topContentInset = statusBarTop + TOP_HEADER_HEIGHT
                 val bottomContentInset = if (useNavigationRail) 24.dp else 108.dp
 
-                Row(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (!useDualPane) {
+                                Modifier.folioPageBackdrop(
+                                    style = FolioPageStyle.PUSH,
+                                    coverDepthProvider = { detailCoverDepthState.floatValue },
+                                )
+                            } else {
+                                Modifier
+                            },
+                        ),
+                ) {
                     if (useNavigationRail) {
                         NavigationRail(
                             modifier = Modifier.fillMaxHeight(),
@@ -620,23 +711,41 @@ fun HomeScreen(
 
                     // Main Feed / Notifications / Mine stage
                     val backdropLayer = rememberGraphicsLayer()
-                    var stageRootOffset by remember { mutableStateOf(Offset.Zero) }
+                    val stageRootOffsetState = remember { mutableStateOf(Offset.Zero) }
+                    val canvasColor = tokens.canvas
+                    var activeBackdropConsumers by remember { mutableIntStateOf(0) }
+                    val registerBackdropConsumer: (Boolean) -> Unit = remember {
+                        { active ->
+                            if (active) {
+                                activeBackdropConsumers += 1
+                            } else {
+                                activeBackdropConsumers = (activeBackdropConsumers - 1).coerceAtLeast(0)
+                            }
+                        }
+                    }
 
                     Box(
                         modifier = Modifier
                             .weight(if (useDualPane) 0.45f else 1f)
                             .fillMaxHeight()
-                            .background(tokens.canvas)
+                            .background(canvasColor)
                             .nestedScroll(chromeScrollConnection),
                     ) {
                         // Primary Content Layer (HorizontalPager for 3 dock tabs + recorded for frosted dock)
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .onGloballyPositioned { coords -> stageRootOffset = coords.positionInRoot() }
+                                .onGloballyPositioned { coords -> stageRootOffsetState.value = coords.positionInRoot() }
                                 .drawWithContent {
-                                    backdropLayer.record { this@drawWithContent.drawContent() }
-                                    drawLayer(backdropLayer)
+                                    if (activeBackdropConsumers > 0) {
+                                        backdropLayer.record {
+                                            drawRect(canvasColor)
+                                            this@drawWithContent.drawContent()
+                                        }
+                                        drawLayer(backdropLayer)
+                                    } else {
+                                        drawContent()
+                                    }
                                 },
                         ) {
                             HorizontalPager(
@@ -648,31 +757,13 @@ fun HomeScreen(
                                 when (BottomDockTab.entries[pageIndex]) {
                                     BottomDockTab.FEED -> {
                                         val isTopBarSwipe = state.preferences.homeSwipeMode == HomeSwipeMode.TOP_BAR
-                                        AnimatedContent(
-                                            targetState = state.selectedTab == HomeTab.HOT && !state.preferences.hideHotTab,
-                                            transitionSpec = {
-                                                fadeIn(tween(FolioMotion.DurationFast, easing = FolioEaseOut)) togetherWith
-                                                    fadeOut(tween(140, easing = FolioEaseOut))
-                                            },
-                                            label = "feedSubTabFade",
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .folioHorizontalTabSwipe(
-                                                    enabled = isTopBarSwipe && !state.preferences.hideHotTab,
-                                                    canSwipePrev = state.selectedTab == HomeTab.HOT,
-                                                    canSwipeNext = state.selectedTab == HomeTab.WEIBO,
-                                                    onSwipePrev = {
-                                                        haptics.tick()
-                                                        val ls = listStateFor(HomeTab.WEIBO)
-                                                        viewModel.selectTab(HomeTab.WEIBO, ls.firstVisibleItemIndex, ls.firstVisibleItemScrollOffset)
-                                                    },
-                                                    onSwipeNext = {
-                                                        haptics.tick()
-                                                        val ls = listStateFor(HomeTab.HOT)
-                                                        viewModel.selectTab(HomeTab.HOT, ls.firstVisibleItemIndex, ls.firstVisibleItemScrollOffset)
-                                                    },
-                                                ),
-                                        ) { isHot ->
+                                        HorizontalPager(
+                                            state = feedSubPagerState,
+                                            beyondViewportPageCount = 1,
+                                            userScrollEnabled = isTopBarSwipe && !state.preferences.hideHotTab,
+                                            modifier = Modifier.fillMaxSize(),
+                                        ) { subPage ->
+                                            val isHot = subPage == 1 && !state.preferences.hideHotTab
                                             if (isHot) {
                                                 TimelineFeedContent(
                                                     feed = state.hotFeed,
@@ -751,29 +842,13 @@ fun HomeScreen(
 
                                     BottomDockTab.NOTIFICATIONS -> {
                                         val isTopBarSwipe = state.preferences.homeSwipeMode == HomeSwipeMode.TOP_BAR
-                                        AnimatedContent(
-                                            targetState = dmState.selectedSubTab == NotificationSubTab.DIRECT_MESSAGES,
-                                            transitionSpec = {
-                                                fadeIn(tween(FolioMotion.DurationFast, easing = FolioEaseOut)) togetherWith
-                                                    fadeOut(tween(140, easing = FolioEaseOut))
-                                            },
-                                            label = "notificationSubTabFade",
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .folioHorizontalTabSwipe(
-                                                    enabled = isTopBarSwipe,
-                                                    canSwipePrev = dmState.selectedSubTab == NotificationSubTab.DIRECT_MESSAGES,
-                                                    canSwipeNext = dmState.selectedSubTab == NotificationSubTab.NOTICES,
-                                                    onSwipePrev = {
-                                                        haptics.tick()
-                                                        viewModel.selectNotificationSubTab(NotificationSubTab.NOTICES)
-                                                    },
-                                                    onSwipeNext = {
-                                                        haptics.tick()
-                                                        viewModel.selectNotificationSubTab(NotificationSubTab.DIRECT_MESSAGES)
-                                                    },
-                                                ),
-                                        ) { isDmTab ->
+                                        HorizontalPager(
+                                            state = notifSubPagerState,
+                                            beyondViewportPageCount = 1,
+                                            userScrollEnabled = isTopBarSwipe,
+                                            modifier = Modifier.fillMaxSize(),
+                                        ) { subPage ->
+                                            val isDmTab = subPage == 1
                                             if (isDmTab) {
                                                 DirectMessageListContent(
                                                     feed = dmState.dmList,
@@ -907,18 +982,13 @@ fun HomeScreen(
                         }
 
                         val barsShown = !autoHideBars || chromeBarsVisible
+                        val followingAnchorCenterXPxState = remember { mutableFloatStateOf(0f) }
 
                         // Minimalist Top Header (54dp, zero bottom divider, auto-hides upward)
                         androidx.compose.animation.AnimatedVisibility(
                             visible = barsShown,
-                            enter = slideInVertically(
-                                initialOffsetY = { -it },
-                                animationSpec = tween(320, easing = FolioEaseOut),
-                            ),
-                            exit = slideOutVertically(
-                                targetOffsetY = { -it },
-                                animationSpec = tween(320, easing = FolioEaseOut),
-                            ),
+                            enter = FolioMotion.chromeTopEnter(),
+                            exit = FolioMotion.chromeTopExit(),
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .zIndex(25f),
@@ -926,8 +996,18 @@ fun HomeScreen(
                             MinimalHomeTopBar(
                                 activeDockTab = activeDockTab,
                                 isHotSelected = state.selectedTab == HomeTab.HOT,
+                                feedSubPagePositionProvider = {
+                                    if (feedSubPageCount > 1) {
+                                        (feedSubPagerState.currentPage + feedSubPagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
+                                    } else {
+                                        0f
+                                    }
+                                },
                                 hideHotTab = state.preferences.hideHotTab,
                                 notificationSubTab = dmState.selectedSubTab,
+                                notifSubPagePositionProvider = {
+                                    (notifSubPagerState.currentPage + notifSubPagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
+                                },
                                 hasUnreadNotice = unreadBadgeStyle != UnreadBadgeStyle.HIDDEN && filteredInteractUnread > 0,
                                 hasUnreadDm = unreadBadgeStyle != UnreadBadgeStyle.HIDDEN &&
                                     UnreadBadgeCategory.DM.key in badgeCategories &&
@@ -970,6 +1050,7 @@ fun HomeScreen(
                                 },
                                 onDoubleTap = viewModel::onTopBarDoubleTap,
                                 onSearchClick = { onOpenSearch("") },
+                                onFollowingAnchorCenterX = { followingAnchorCenterXPxState.floatValue = it },
                             )
                         }
 
@@ -988,10 +1069,8 @@ fun HomeScreen(
                             visible = activeDockTab == BottomDockTab.FEED &&
                                 state.selectedTab == HomeTab.WEIBO &&
                                 state.pendingNewWeiboCount > 0,
-                            enter = fadeIn(tween(180, easing = FolioEaseOut)) +
-                                slideInVertically(initialOffsetY = { -it / 2 }, animationSpec = tween(260, easing = FolioEaseOut)),
-                            exit = fadeOut(tween(150, easing = FolioEaseOut)) +
-                                slideOutVertically(targetOffsetY = { -it / 2 }, animationSpec = tween(220, easing = FolioEaseOut)),
+                            enter = FolioMotion.pillBannerEnter(),
+                            exit = FolioMotion.pillBannerExit(),
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .padding(top = topContentInset + 10.dp)
@@ -1031,52 +1110,98 @@ fun HomeScreen(
                             }
                         }
 
-                        // Frosted Group Popover anchored below "关注"
-                        if (groupPopoverOpen && activeDockTab == BottomDockTab.FEED) {
+                        // Frosted Group Popover anchored below "关注" (single-driver interruptible spring)
+                        val popoverVisible = groupPopoverOpen && activeDockTab == BottomDockTab.FEED
+                        val popoverProgress = remember { Animatable(0f) }
+                        var popoverOpening by remember { mutableStateOf(true) }
+
+                        LaunchedEffect(popoverVisible) {
+                            if (popoverVisible) {
+                                popoverOpening = true
+                                val launchV = if (popoverProgress.value < 0.85f) {
+                                    maxOf(popoverProgress.velocity, FolioMotion.PopoverOpenLaunchVelocity)
+                                } else {
+                                    popoverProgress.velocity
+                                }
+                                popoverProgress.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = FolioMotion.popoverOpenFloatSpring(),
+                                    initialVelocity = launchV,
+                                )
+                            } else {
+                                popoverOpening = false
+                                if (popoverProgress.value > 0.001f) {
+                                    popoverProgress.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = FolioMotion.popoverCloseFloatSpring(),
+                                        initialVelocity = popoverDismissLaunchVelocity(popoverProgress.value),
+                                    )
+                                }
+                            }
+                        }
+
+                        val isPopoverAnimating by remember {
+                            derivedStateOf { popoverProgress.value > 0.004f }
+                        }
+                        val isPopoverMounted = popoverVisible || isPopoverAnimating
+
+                        if (isPopoverMounted) {
+                            val scrimIsDark = tokens.isDark
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .zIndex(24f)
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        onClick = { groupPopoverOpen = false },
+                                    .drawBehind {
+                                        val frame = computePopoverMotionFrame(
+                                            progress = popoverProgress.value,
+                                            isOpening = popoverOpening,
+                                            isDark = scrimIsDark,
+                                            maxRisePx = 0f,
+                                            contentDriftPx = 0f,
+                                        )
+                                        if (frame.scrimAlpha > 0f) {
+                                            drawRect(Color.Black.copy(alpha = frame.scrimAlpha))
+                                        }
+                                    }
+                                    .then(
+                                        if (popoverVisible) {
+                                            Modifier.clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null,
+                                                onClick = { groupPopoverOpen = false },
+                                            )
+                                        } else {
+                                            Modifier
+                                        },
                                     ),
                             )
-                        }
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = groupPopoverOpen && activeDockTab == BottomDockTab.FEED,
-                            enter = fadeIn(tween(200, easing = FolioEaseOut)) +
-                                scaleIn(
-                                    initialScale = 0.96f,
-                                    transformOrigin = TransformOrigin(0f, 0f),
-                                    animationSpec = tween(240, easing = FolioEaseOut),
-                                ),
-                            exit = fadeOut(tween(180, easing = FolioEaseOut)) +
-                                scaleOut(
-                                    targetScale = 0.96f,
-                                    transformOrigin = TransformOrigin(0f, 0f),
-                                    animationSpec = tween(180, easing = FolioEaseOut),
-                                ),
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(start = tokens.gutter, top = topContentInset + 4.dp)
-                                .zIndex(26f),
-                        ) {
-                            GroupFilterPopover(
-                                groups = state.visibleGroups,
-                                currentGroup = state.currentGroup,
-                                backdropLayer = backdropLayer,
-                                stageRootOffset = stageRootOffset,
-                                onSelectGroup = { group ->
-                                    groupPopoverOpen = false
-                                    viewModel.selectGroup(group)
-                                },
-                                onEditGroups = {
-                                    groupPopoverOpen = false
-                                    onOpenGroupManager()
-                                },
-                            )
+
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(start = tokens.gutter, top = topContentInset + 4.dp)
+                                    .zIndex(26f),
+                            ) {
+                                GroupFilterPopover(
+                                    groups = state.visibleGroups,
+                                    currentGroup = state.currentGroup,
+                                    backdropLayer = backdropLayer,
+                                    stageRootOffsetProvider = { stageRootOffsetState.value },
+                                    progressProvider = { popoverProgress.value },
+                                    isOpeningProvider = { popoverOpening },
+                                    anchorCenterXPxProvider = { followingAnchorCenterXPxState.floatValue },
+                                    interactive = popoverVisible,
+                                    onBackdropConsumerChanged = registerBackdropConsumer,
+                                    onSelectGroup = { group ->
+                                        groupPopoverOpen = false
+                                        viewModel.selectGroup(group)
+                                    },
+                                    onEditGroups = {
+                                        groupPopoverOpen = false
+                                        onOpenGroupManager()
+                                    },
+                                )
+                            }
                         }
 
                         // Bottom Floating Layer: Snackbar + Floating FAB + Floating Frosted Pill Dock
@@ -1103,14 +1228,8 @@ fun HomeScreen(
                                     !mineTabSelected &&
                                     !(activeDockTab == BottomDockTab.NOTIFICATIONS &&
                                         dmState.selectedSubTab == NotificationSubTab.DIRECT_MESSAGES),
-                                enter = slideInVertically(
-                                    initialOffsetY = { it / 2 },
-                                    animationSpec = tween(320, easing = FolioEaseOut),
-                                ) + fadeIn(tween(220, easing = FolioEaseOut)),
-                                exit = slideOutVertically(
-                                    targetOffsetY = { it / 2 },
-                                    animationSpec = tween(280, easing = FolioEaseOut),
-                                ) + fadeOut(tween(200, easing = FolioEaseOut)),
+                                enter = FolioMotion.fabEnter(),
+                                exit = FolioMotion.fabExit(),
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -1129,22 +1248,19 @@ fun HomeScreen(
                             // Floating Frosted Pill Bottom Dock (NO solid plate, NO top divider)
                             AnimatedVisibility(
                                 visible = !useNavigationRail && barsShown,
-                                enter = slideInVertically(
-                                    initialOffsetY = { it },
-                                    animationSpec = tween(340, easing = FolioEaseOut),
-                                ) + fadeIn(tween(240, easing = FolioEaseOut)),
-                                exit = slideOutVertically(
-                                    targetOffsetY = { it },
-                                    animationSpec = tween(320, easing = FolioEaseOut),
-                                ) + fadeOut(tween(220, easing = FolioEaseOut)),
+                                enter = FolioMotion.chromeBottomEnter(),
+                                exit = FolioMotion.chromeBottomExit(),
                             ) {
                                 FloatingBottomDock(
                                     selectedTab = activeDockTab,
-                                    pagePosition = (homePagerState.currentPage + homePagerState.currentPageOffsetFraction).coerceIn(0f, 2f),
+                                    pagePositionProvider = {
+                                        (homePagerState.currentPage + homePagerState.currentPageOffsetFraction).coerceIn(0f, 2f)
+                                    },
                                     unreadCount = filteredTotalUnread,
                                     unreadBadgeStyle = unreadBadgeStyle,
                                     backdropLayer = backdropLayer,
-                                    stageRootOffset = stageRootOffset,
+                                    stageRootOffsetProvider = { stageRootOffsetState.value },
+                                    onBackdropConsumerChanged = registerBackdropConsumer,
                                     onSelectTab = { tab, suppressHaptic -> selectDockTab(tab, suppressHaptic) },
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1171,6 +1287,8 @@ fun HomeScreen(
                                 StatusDetailScreen(
                                     controller = controller,
                                     currentAccountUid = state.activeAccount?.uid,
+                                    currentAccountAvatarUrl = state.activeAccount?.avatarUrl,
+                                    currentAccountName = state.activeAccount?.screenName,
                                     showFastRepost = state.preferences.showFastRepost,
                                     detailSwipeTabsEnabled = state.preferences.detailSwipeTabsEnabled,
                                     isEmbeddedPane = state.detailStack.size <= 1,
@@ -1234,83 +1352,65 @@ fun HomeScreen(
                     }
                 }
 
-                // Single-pane fullscreen Status Detail overlay with smooth right-push / right-pop transition
+                // Single-pane fullscreen Status Detail stack with unified depth parallax & predictive back
                 val detailTarget = if (!useDualPane) state.detailStack else emptyList()
-                var lastDetailDepth by remember { mutableIntStateOf(0) }
-                val isDetailPush = detailTarget.size >= lastDetailDepth
-                LaunchedEffect(detailTarget.size) {
-                    lastDetailDepth = detailTarget.size
-                }
-                if (detailTarget.isNotEmpty()) {
-                    BackHandler(enabled = state.activeVideoItem == null && state.galleryItems.isEmpty() && state.activeArticleUrl == null) {
-                        viewModel.popStatusDetail()
-                    }
-                }
-                AnimatedContent(
-                    targetState = detailTarget,
-                    contentKey = { it.lastOrNull()?.mid ?: "none" },
-                    transitionSpec = {
-                        when {
-                            initialState.isEmpty() && targetState.isNotEmpty() ->
-                                FolioMotion.pushEnter() togetherWith ExitTransition.None
-                            initialState.isNotEmpty() && targetState.isEmpty() ->
-                                EnterTransition.None togetherWith FolioMotion.popExit()
-                            else ->
-                                FolioMotion.pushPopContentTransform(isDetailPush)
+                FolioPredictiveStack(
+                    items = detailTarget,
+                    itemKey = { it.mid },
+                    styleOf = { FolioPageStyle.PUSH },
+                    backEnabled = state.activeVideoItem == null && state.galleryItems.isEmpty() && state.activeArticleUrl == null,
+                    onPop = viewModel::popStatusDetail,
+                    onRootCoverChange = { depth, _ -> detailCoverDepthState.floatValue = depth },
+                ) { activeDetail ->
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = tokens.canvas,
+                    ) {
+                        val controller = remember(activeDetail.mid) {
+                            viewModel.getOrCreateDetailController(activeDetail)
                         }
-                    },
-                    label = "singlePaneDetailTransition",
-                ) { stack ->
-                    val activeDetail = stack.lastOrNull()
-                    if (activeDetail != null) {
-                        Surface(
-                            modifier = Modifier.fillMaxSize(),
-                            color = tokens.canvas,
-                        ) {
-                            val controller = remember(activeDetail.mid) {
-                                viewModel.getOrCreateDetailController(activeDetail)
-                            }
-                            StatusDetailScreen(
-                                controller = controller,
-                                currentAccountUid = state.activeAccount?.uid,
-                                showFastRepost = state.preferences.showFastRepost,
-                                detailSwipeTabsEnabled = state.preferences.detailSwipeTabsEnabled,
-                                isEmbeddedPane = false,
-                                snackbarHostState = snackbarHostState,
-                                onBack = viewModel::popStatusDetail,
-                                onOpenMedia = { items, idx -> viewModel.openMedia(items, idx, activeDetail.user.screenName) },
-                                onOpenArticle = viewModel::openArticle,
-                                onOpenRetweet = { rt -> viewModel.openStatusDetail(rt) },
-                                onToggleLike = viewModel::toggleLike,
-                                onToggleFavorite = viewModel::toggleFavorite,
-                                onCopyText = { txt ->
-                                    clipboardManager.setText(AnnotatedString(txt))
-                                    viewModel.notifyMessage("已复制正文内容")
-                                },
-                                onSearchKeyword = { kw -> onOpenSearch(kw) },
-                                onBlockUser = viewModel::blockUser,
-                                onBlockSource = viewModel::blockSource,
-                                onQuickKeywordBlock = viewModel::openQuickKeywordDialog,
-                                onOpenFullCommentComposer = onOpenCommentComposer,
-                                onOpenFullRepostComposer = onOpenRepostComposer,
-                                onOpenUserProfile = { u -> onOpenUserProfile(u.uid, u.screenName, u) },
-                                onOpenMention = { nick -> onOpenUserProfile(null, nick, null) },
-                                onOpenTopic = { topic -> onOpenSearch("#$topic#") },
-                                onOpenLink = onOpenLink,
-                                onToast = viewModel::notifyMessage,
-                                subCommentGalleryContent = { items, idx, dismiss ->
-                                    MediaGalleryOverlay(
-                                        items = items,
-                                        initialIndex = idx,
-                                        imageQualityTier = effectiveImageTier,
-                                        saveOriginalByDefault = state.preferences.saveOriginalImageByDefault,
-                                        okHttpClient = imageOkHttpClient,
-                                        onOpenVideo = { video -> viewModel.openVideo(video, skipOpenTransition = true) },
-                                        onDismiss = dismiss,
-                                    )
-                                },
-                            )
-                        }
+                        StatusDetailScreen(
+                            controller = controller,
+                            currentAccountUid = state.activeAccount?.uid,
+                            currentAccountAvatarUrl = state.activeAccount?.avatarUrl,
+                            currentAccountName = state.activeAccount?.screenName,
+                            showFastRepost = state.preferences.showFastRepost,
+                            detailSwipeTabsEnabled = state.preferences.detailSwipeTabsEnabled,
+                            isEmbeddedPane = false,
+                            snackbarHostState = snackbarHostState,
+                            onBack = viewModel::popStatusDetail,
+                            onOpenMedia = { items, idx -> viewModel.openMedia(items, idx, activeDetail.user.screenName) },
+                            onOpenArticle = viewModel::openArticle,
+                            onOpenRetweet = { rt -> viewModel.openStatusDetail(rt) },
+                            onToggleLike = viewModel::toggleLike,
+                            onToggleFavorite = viewModel::toggleFavorite,
+                            onCopyText = { txt ->
+                                clipboardManager.setText(AnnotatedString(txt))
+                                viewModel.notifyMessage("已复制正文内容")
+                            },
+                            onSearchKeyword = { kw -> onOpenSearch(kw) },
+                            onBlockUser = viewModel::blockUser,
+                            onBlockSource = viewModel::blockSource,
+                            onQuickKeywordBlock = viewModel::openQuickKeywordDialog,
+                            onOpenFullCommentComposer = onOpenCommentComposer,
+                            onOpenFullRepostComposer = onOpenRepostComposer,
+                            onOpenUserProfile = { u -> onOpenUserProfile(u.uid, u.screenName, u) },
+                            onOpenMention = { nick -> onOpenUserProfile(null, nick, null) },
+                            onOpenTopic = { topic -> onOpenSearch("#$topic#") },
+                            onOpenLink = onOpenLink,
+                            onToast = viewModel::notifyMessage,
+                            subCommentGalleryContent = { items, idx, dismiss ->
+                                MediaGalleryOverlay(
+                                    items = items,
+                                    initialIndex = idx,
+                                    imageQualityTier = effectiveImageTier,
+                                    saveOriginalByDefault = state.preferences.saveOriginalImageByDefault,
+                                    okHttpClient = imageOkHttpClient,
+                                    onOpenVideo = { video -> viewModel.openVideo(video, skipOpenTransition = true) },
+                                    onDismiss = dismiss,
+                                )
+                            },
+                        )
                     }
                 }
             }
@@ -1507,8 +1607,10 @@ fun HomeScreen(
 private fun MinimalHomeTopBar(
     activeDockTab: BottomDockTab,
     isHotSelected: Boolean,
+    feedSubPagePositionProvider: () -> Float = { if (isHotSelected) 1f else 0f },
     hideHotTab: Boolean = false,
     notificationSubTab: NotificationSubTab,
+    notifSubPagePositionProvider: () -> Float = { if (notificationSubTab == NotificationSubTab.DIRECT_MESSAGES) 1f else 0f },
     hasUnreadNotice: Boolean,
     hasUnreadDm: Boolean,
     currentGroup: TimelineGroup,
@@ -1520,9 +1622,9 @@ private fun MinimalHomeTopBar(
     onStartDirectMessageClick: () -> Unit,
     onDoubleTap: () -> Unit,
     onSearchClick: () -> Unit,
+    onFollowingAnchorCenterX: (Float) -> Unit = {},
 ) {
     val tokens = FolioDesign.tokens
-    val density = LocalDensity.current
 
     Column(
         modifier = Modifier
@@ -1543,15 +1645,9 @@ private fun MinimalHomeTopBar(
         ) {
             when (activeDockTab) {
                 BottomDockTab.FEED -> {
-                    var followCenterX by remember { mutableFloatStateOf(0f) }
-                    var hotCenterX by remember { mutableFloatStateOf(0f) }
+                    val followCenterXState = remember { mutableFloatStateOf(0f) }
+                    val hotCenterXState = remember { mutableFloatStateOf(0f) }
                     val effectiveHot = isHotSelected && !hideHotTab
-                    val targetDotX = if (effectiveHot) hotCenterX else followCenterX
-                    val animatedDotX by animateFloatAsState(
-                        targetValue = targetDotX,
-                        animationSpec = tween(340, easing = FolioEaseOut),
-                        label = "segmentDotX",
-                    )
 
                     val followingLabel = if (currentGroup.gid == TimelineGroup.DEFAULT_ALL.gid) {
                         "关注"
@@ -1564,6 +1660,13 @@ private fun MinimalHomeTopBar(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(24.dp),
                         ) {
+                            val followInteraction = remember { MutableInteractionSource() }
+                            val followPressed by followInteraction.collectIsPressedAsState()
+                            val followPressScale by animateFloatAsState(
+                                targetValue = if (followPressed) 0.94f else 1f,
+                                animationSpec = FolioMotion.pressSpring(),
+                                label = "followingTabPressScale",
+                            )
                             Text(
                                 text = followingLabel,
                                 style = MaterialTheme.typography.titleLarge,
@@ -1572,10 +1675,17 @@ private fun MinimalHomeTopBar(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
                                     .onGloballyPositioned { coords ->
-                                        followCenterX = coords.positionInParent().x + coords.size.width / 2f
+                                        val centerX = coords.positionInParent().x + coords.size.width / 2f
+                                        followCenterXState.floatValue = centerX
+                                        onFollowingAnchorCenterX(centerX)
+                                    }
+                                    .graphicsLayer {
+                                        scaleX = followPressScale
+                                        scaleY = followPressScale
+                                        alpha = if (followPressed) 0.72f else 1f
                                     }
                                     .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
+                                        interactionSource = followInteraction,
                                         indication = null,
                                         onClick = onSelectFollowing,
                                     )
@@ -1590,7 +1700,7 @@ private fun MinimalHomeTopBar(
                                     maxLines = 1,
                                     modifier = Modifier
                                         .onGloballyPositioned { coords ->
-                                            hotCenterX = coords.positionInParent().x + coords.size.width / 2f
+                                            hotCenterXState.floatValue = coords.positionInParent().x + coords.size.width / 2f
                                         }
                                         .clickable(
                                             interactionSource = remember { MutableInteractionSource() },
@@ -1611,17 +1721,26 @@ private fun MinimalHomeTopBar(
                             }
                         }
 
-                        if (animatedDotX > 0f) {
-                            val dotOffsetDp = with(density) { animatedDotX.toDp() - 2.dp }
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .offset(x = dotOffsetDp, y = (-2).dp)
-                                    .size(4.dp)
-                                    .clip(CircleShape)
-                                    .background(tokens.accent),
-                            )
-                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .graphicsLayer {
+                                    val fX = followCenterXState.floatValue
+                                    val hX = hotCenterXState.floatValue
+                                    val dotX = when {
+                                        !hideHotTab && fX > 0f && hX > 0f ->
+                                            fX + (hX - fX) * feedSubPagePositionProvider().coerceIn(0f, 1f)
+                                        effectiveHot -> hX
+                                        else -> fX
+                                    }
+                                    translationX = dotX - 2.dp.toPx()
+                                    translationY = (-2).dp.toPx()
+                                    alpha = if (dotX > 0f) 1f else 0f
+                                }
+                                .size(4.dp)
+                                .clip(CircleShape)
+                                .background(tokens.accent),
+                        )
                     }
 
                     // Blue circular search button with tactile shadow
@@ -1641,15 +1760,9 @@ private fun MinimalHomeTopBar(
                 }
 
                 BottomDockTab.NOTIFICATIONS -> {
-                    var noticeCenterX by remember { mutableFloatStateOf(0f) }
-                    var dmCenterX by remember { mutableFloatStateOf(0f) }
+                    val noticeCenterXState = remember { mutableFloatStateOf(0f) }
+                    val dmCenterXState = remember { mutableFloatStateOf(0f) }
                     val isDm = notificationSubTab == NotificationSubTab.DIRECT_MESSAGES
-                    val targetDotX = if (isDm) dmCenterX else noticeCenterX
-                    val animatedDotX by animateFloatAsState(
-                        targetValue = targetDotX,
-                        animationSpec = tween(340, easing = FolioEaseOut),
-                        label = "notifSegmentDotX",
-                    )
 
                     Box(modifier = Modifier.weight(1f, fill = false)) {
                         Row(
@@ -1658,7 +1771,7 @@ private fun MinimalHomeTopBar(
                         ) {
                             Box(
                                 modifier = Modifier.onGloballyPositioned { coords ->
-                                    noticeCenterX = coords.positionInParent().x + coords.size.width / 2f
+                                    noticeCenterXState.floatValue = coords.positionInParent().x + coords.size.width / 2f
                                 },
                             ) {
                                 Text(
@@ -1687,7 +1800,7 @@ private fun MinimalHomeTopBar(
 
                             Box(
                                 modifier = Modifier.onGloballyPositioned { coords ->
-                                    dmCenterX = coords.positionInParent().x + coords.size.width / 2f
+                                    dmCenterXState.floatValue = coords.positionInParent().x + coords.size.width / 2f
                                 },
                             ) {
                                 Text(
@@ -1724,17 +1837,26 @@ private fun MinimalHomeTopBar(
                             }
                         }
 
-                        if (animatedDotX > 0f) {
-                            val dotOffsetDp = with(density) { animatedDotX.toDp() - 2.dp }
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .offset(x = dotOffsetDp, y = (-2).dp)
-                                    .size(4.dp)
-                                    .clip(CircleShape)
-                                    .background(tokens.accent),
-                            )
-                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .graphicsLayer {
+                                    val nX = noticeCenterXState.floatValue
+                                    val dX = dmCenterXState.floatValue
+                                    val dotX = when {
+                                        nX > 0f && dX > 0f ->
+                                            nX + (dX - nX) * notifSubPagePositionProvider().coerceIn(0f, 1f)
+                                        isDm -> dX
+                                        else -> nX
+                                    }
+                                    translationX = dotX - 2.dp.toPx()
+                                    translationY = (-2).dp.toPx()
+                                    alpha = if (dotX > 0f) 1f else 0f
+                                }
+                                .size(4.dp)
+                                .clip(CircleShape)
+                                .background(tokens.accent),
+                        )
                     }
 
                     FolioCircleIconButton(
@@ -1773,13 +1895,23 @@ private fun GroupFilterPopover(
     groups: List<TimelineGroup>,
     currentGroup: TimelineGroup,
     backdropLayer: GraphicsLayer,
-    stageRootOffset: Offset,
+    stageRootOffsetProvider: () -> Offset,
+    progressProvider: () -> Float,
+    isOpeningProvider: () -> Boolean,
+    anchorCenterXPxProvider: () -> Float,
+    interactive: Boolean,
+    onBackdropConsumerChanged: (Boolean) -> Unit,
     onSelectGroup: (TimelineGroup) -> Unit,
     onEditGroups: () -> Unit,
 ) {
+    DisposableEffect(Unit) {
+        onBackdropConsumerChanged(true)
+        onDispose { onBackdropConsumerChanged(false) }
+    }
     val tokens = FolioDesign.tokens
     val haptics = rememberFolioHaptics()
-    var popoverRootOffset by remember { mutableStateOf(Offset.Zero) }
+    val isDark = tokens.isDark
+    val popoverAnchorOffsetState = remember { mutableStateOf(Offset.Zero) }
     val consumeResidualScroll = remember {
         object : NestedScrollConnection {
             override fun onPostScroll(
@@ -1795,103 +1927,156 @@ private fun GroupFilterPopover(
         }
     }
 
+    // Outer stationary Box measures the un-transformed anchor offset so the frosted blur slice never lags.
     Box(
         modifier = Modifier
             .width(212.dp)
-            .onGloballyPositioned { coords -> popoverRootOffset = coords.positionInRoot() }
-            .nestedScroll(consumeResidualScroll)
-            .folioFrostedSurfaceShadow(cornerRadius = 16.dp),
+            .onGloballyPositioned { coords -> popoverAnchorOffsetState.value = coords.positionInRoot() }
+            .nestedScroll(consumeResidualScroll),
     ) {
-        FolioFrostedSurfaceBackdrop(
-            backdropLayer = backdropLayer,
-            backdropOffset = popoverRootOffset - stageRootOffset,
-            cornerRadius = 16.dp,
-            blurRadius = 24.dp,
-            modifier = Modifier.matchParentSize(),
-        )
-
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .padding(6.dp),
+                .graphicsLayer {
+                    val frame = computePopoverMotionFrame(
+                        progress = progressProvider(),
+                        isOpening = isOpeningProvider(),
+                        isDark = isDark,
+                        maxRisePx = 10.dp.toPx(),
+                        contentDriftPx = 6.dp.toPx(),
+                    )
+                    val anchorX = anchorCenterXPxProvider()
+                    val pivotX = if (size.width > 0f && anchorX > 0f) {
+                        (anchorX / size.width).coerceIn(0.10f, 0.45f)
+                    } else {
+                        0.16f
+                    }
+                    transformOrigin = TransformOrigin(pivotX, 0f)
+                    scaleX = frame.scaleX
+                    scaleY = frame.scaleY
+                    translationY = frame.translationYPx
+                    alpha = frame.containerAlpha
+                }
+                .folioFrostedSurfaceShadow(cornerRadius = 16.dp),
         ) {
+            FolioFrostedSurfaceBackdrop(
+                backdropLayer = backdropLayer,
+                backdropOffsetProvider = { popoverAnchorOffsetState.value - stageRootOffsetProvider() },
+                cornerRadius = 16.dp,
+                blurRadius = 24.dp,
+                modifier = Modifier.matchParentSize(),
+            )
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 312.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                groups.forEach { group ->
-                    val selected = group.gid == currentGroup.gid
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(11.dp))
-                            .clickable {
-                                haptics.tick()
-                                onSelectGroup(group)
-                            }
-                            .padding(horizontal = 12.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = group.title,
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = tokens.inkPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
+                    .clip(RoundedCornerShape(16.dp))
+                    .graphicsLayer {
+                        val frame = computePopoverMotionFrame(
+                            progress = progressProvider(),
+                            isOpening = isOpeningProvider(),
+                            isDark = isDark,
+                            maxRisePx = 10.dp.toPx(),
+                            contentDriftPx = 6.dp.toPx(),
                         )
-                        if (selected) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(tokens.accent),
+                        alpha = frame.contentAlpha
+                        translationY = frame.contentTranslationYPx
+                    }
+                    .padding(6.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 312.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    groups.forEach { group ->
+                        val selected = group.gid == currentGroup.gid
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(11.dp))
+                                .clickable(enabled = interactive) {
+                                    haptics.tick()
+                                    onSelectGroup(group)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = group.title,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = tokens.inkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
+                            if (selected) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(tokens.accent),
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            HorizontalDivider(
-                thickness = 0.75.dp,
-                color = tokens.hairline,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            )
+                HorizontalDivider(
+                    thickness = 0.75.dp,
+                    color = tokens.hairline,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(11.dp))
-                    .clickable {
-                        haptics.tick()
-                        onEditGroups()
-                    }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Tune,
-                    contentDescription = null,
-                    tint = tokens.searchBlue,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = "编辑分组",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                    color = tokens.searchBlue,
-                    maxLines = 1,
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(11.dp))
+                        .clickable(enabled = interactive) {
+                            haptics.tick()
+                            onEditGroups()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = null,
+                        tint = tokens.searchBlue,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "编辑分组",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                        color = tokens.searchBlue,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }
+}
+
+/**
+ * Resolves the floating dock pill's horizontal position without snapping back to the old
+ * pager index during the handoff between finger release and pager settle.
+ */
+internal fun resolveDockPillPosition(
+    isDragging: Boolean,
+    dragPosition: Float,
+    isSettlingFromDrag: Boolean,
+    settlingPosition: Float,
+    pagerPosition: Float,
+): Float = when {
+    isDragging -> dragPosition
+    isSettlingFromDrag -> settlingPosition
+    else -> pagerPosition
 }
 
 /**
@@ -1901,42 +2086,93 @@ private fun GroupFilterPopover(
 @Composable
 private fun FloatingBottomDock(
     selectedTab: BottomDockTab,
-    pagePosition: Float,
+    pagePositionProvider: () -> Float,
     unreadCount: Int,
     unreadBadgeStyle: UnreadBadgeStyle = UnreadBadgeStyle.DOT_ONLY,
     backdropLayer: GraphicsLayer,
-    stageRootOffset: Offset,
+    stageRootOffsetProvider: () -> Offset,
+    onBackdropConsumerChanged: (Boolean) -> Unit,
     onSelectTab: (BottomDockTab, suppressHaptic: Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val tokens = FolioDesign.tokens
     val haptics = rememberFolioHaptics()
     val density = LocalDensity.current
+    val dockScope = rememberCoroutineScope()
     val tabs = BottomDockTab.entries
-    var dockRootOffset by remember { mutableStateOf(Offset.Zero) }
+    val dockRootOffsetState = remember { mutableStateOf(Offset.Zero) }
+    val settlingPillAnim = remember { Animatable(selectedTab.index.toFloat()) }
     var isDraggingPill by remember { mutableStateOf(false) }
     var dragPillPosition by remember { mutableFloatStateOf(selectedTab.index.toFloat()) }
     var dragHoveredIndex by remember { mutableIntStateOf(selectedTab.index) }
+    var isSettlingFromDrag by remember { mutableStateOf(false) }
+    var settleAnimReady by remember { mutableStateOf(false) }
+    var pendingSettleStartPos by remember { mutableFloatStateOf(selectedTab.index.toFloat()) }
+    var settleTargetIndex by remember { mutableIntStateOf(selectedTab.index) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
+    var settleGeneration by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(Unit) {
+        onBackdropConsumerChanged(true)
+        onDispose {
+            settleGeneration += 1
+            settleJob?.cancel()
+            settleJob = null
+            onBackdropConsumerChanged(false)
+        }
+    }
 
     val currentSelectedTab by rememberUpdatedState(selectedTab)
     val currentOnSelectTab by rememberUpdatedState(onSelectTab)
     val currentHaptics by rememberUpdatedState(haptics)
+    val currentPagePositionProvider by rememberUpdatedState(pagePositionProvider)
+
+    fun startSettleAnimation(releasePos: Float, targetIdx: Int) {
+        val myGen = settleGeneration + 1
+        settleGeneration = myGen
+        pendingSettleStartPos = releasePos
+        settleAnimReady = false
+        settleTargetIndex = targetIdx
+        isSettlingFromDrag = true
+        isDraggingPill = false
+        settleJob?.cancel()
+        settleJob = dockScope.launch {
+            try {
+                settlingPillAnim.snapTo(releasePos)
+                settleAnimReady = true
+                settlingPillAnim.animateTo(
+                    targetValue = targetIdx.toFloat(),
+                    animationSpec = FolioMotion.pagerSpring(),
+                )
+                withTimeoutOrNull(450L) {
+                    snapshotFlow {
+                        abs(currentPagePositionProvider() - targetIdx.toFloat()) < 0.01f
+                    }.first { it }
+                }
+            } finally {
+                if (settleGeneration == myGen) {
+                    isSettlingFromDrag = false
+                    settleAnimReady = false
+                }
+            }
+        }
+    }
 
     val pillScale by animateFloatAsState(
         targetValue = if (isDraggingPill) 1.045f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        animationSpec = FolioMotion.microSpring(),
         label = "dockPillDragScale",
     )
 
     Box(
         modifier = modifier
             .height(54.dp)
-            .onGloballyPositioned { coords -> dockRootOffset = coords.positionInRoot() }
+            .onGloballyPositioned { coords -> dockRootOffsetState.value = coords.positionInRoot() }
             .folioFrostedDockShadow(),
     ) {
         FolioFrostedDockBackdrop(
             backdropLayer = backdropLayer,
-            backdropOffset = dockRootOffset - stageRootOffset,
+            backdropOffsetProvider = { dockRootOffsetState.value - stageRootOffsetProvider() },
             modifier = Modifier.matchParentSize(),
         )
 
@@ -1948,7 +2184,6 @@ private fun FloatingBottomDock(
             val segmentWidth = maxWidth / tabs.size
             val segmentWidthPx = with(density) { segmentWidth.toPx() }
             val dragSlopPx = with(density) { 8.dp.toPx() }
-            val effectivePillPosition = if (isDraggingPill) dragPillPosition else pagePosition
 
             Box(
                 modifier = Modifier
@@ -1972,15 +2207,19 @@ private fun FloatingBottomDock(
                                 }
                                 val delta = change.positionChange()
                                 totalDx += delta.x
-                                if (!dragging && kotlin.math.abs(totalDx) > dragSlopPx) {
+                                if (!dragging && abs(totalDx) > dragSlopPx) {
                                     dragging = true
+                                    settleGeneration += 1
+                                    settleJob?.cancel()
+                                    settleJob = null
+                                    isSettlingFromDrag = false
+                                    settleAnimReady = false
                                     isDraggingPill = true
-                                    hoveredIdx = ((change.position.x - segmentWidthPx / 2f) / segmentWidthPx)
+                                    val initialPos = ((change.position.x - segmentWidthPx / 2f) / segmentWidthPx)
                                         .coerceIn(0f, (tabs.size - 1).toFloat())
-                                        .roundToInt()
+                                    hoveredIdx = initialPos.roundToInt()
                                     dragHoveredIndex = hoveredIdx
-                                    dragPillPosition = ((change.position.x - segmentWidthPx / 2f) / segmentWidthPx)
-                                        .coerceIn(0f, (tabs.size - 1).toFloat())
+                                    dragPillPosition = initialPos
                                     if (hoveredIdx != currentSelectedTab.index) {
                                         currentHaptics.tick()
                                     }
@@ -2000,10 +2239,19 @@ private fun FloatingBottomDock(
                             }
 
                             if (dragging) {
-                                val targetTab = tabs[hoveredIdx.coerceIn(0, tabs.lastIndex)]
-                                isDraggingPill = false
-                                currentOnSelectTab(targetTab, true)
+                                val releasePos = dragPillPosition
+                                val targetIdx = hoveredIdx.coerceIn(0, tabs.lastIndex)
+                                val targetTab = tabs[targetIdx]
+                                startSettleAnimation(releasePos = releasePos, targetIdx = targetIdx)
+                                if (targetTab != currentSelectedTab) {
+                                    currentOnSelectTab(targetTab, true)
+                                }
                             } else {
+                                settleGeneration += 1
+                                settleJob?.cancel()
+                                settleJob = null
+                                isSettlingFromDrag = false
+                                settleAnimReady = false
                                 val targetTab = tabs[startTabIdx]
                                 currentOnSelectTab(targetTab, false)
                             }
@@ -2013,7 +2261,17 @@ private fun FloatingBottomDock(
                 // Liquid-glass sliding raised active pill (tracks pager drag or direct finger scrub 1:1)
                 Box(
                     modifier = Modifier
-                        .offset { IntOffset((segmentWidthPx * effectivePillPosition).roundToInt(), 0) }
+                        .offset {
+                            val settlingPos = if (settleAnimReady) settlingPillAnim.value else pendingSettleStartPos
+                            val effectivePos = resolveDockPillPosition(
+                                isDragging = isDraggingPill,
+                                dragPosition = dragPillPosition,
+                                isSettlingFromDrag = isSettlingFromDrag,
+                                settlingPosition = settlingPos,
+                                pagerPosition = pagePositionProvider(),
+                            )
+                            IntOffset((segmentWidthPx * effectivePos).roundToInt(), 0)
+                        }
                         .width(segmentWidth)
                         .fillMaxHeight()
                         .graphicsLayer {
@@ -2025,7 +2283,11 @@ private fun FloatingBottomDock(
 
                 Row(modifier = Modifier.fillMaxSize()) {
                     tabs.forEach { tab ->
-                        val isSelected = if (isDraggingPill) dragHoveredIndex == tab.index else selectedTab == tab
+                        val isSelected = when {
+                            isDraggingPill -> dragHoveredIndex == tab.index
+                            isSettlingFromDrag -> settleTargetIndex == tab.index
+                            else -> selectedTab == tab
+                        }
                         val contentColor = if (isSelected) tokens.inkPrimary else tokens.inkSecondary
                         Row(
                             modifier = Modifier
@@ -2199,7 +2461,81 @@ private fun TimelineFeedContent(
         }
     }
 
-    val pauseImages = scrollIdleLoadImage && listState.isScrollInProgress
+    val pauseImages by remember(listState, scrollIdleLoadImage) {
+        derivedStateOf { scrollIdleLoadImage && listState.isScrollInProgress }
+    }
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val config = LocalConfiguration.current
+    val reading = FolioDesign.readingStyle
+    val tokens = FolioDesign.tokens
+    val hasHeaderItem = headerContent != null
+    val prefetchedUrls = remember(feed.statuses.firstOrNull()?.mid, reading.imageQualityTier) {
+        mutableSetOf<String>()
+    }
+    val avatarPrefetchPx = with(density) { 40.dp.roundToPx() }.coerceAtLeast(32)
+    val screenWidthPx = with(density) { config.screenWidthDp.dp.toPx() }.toInt().coerceAtLeast(320)
+    val screenHeightPx = with(density) { config.screenHeightDp.dp.toPx() }
+    val gridPadPx = with(density) { (tokens.gutter * 2f + 12.dp).toPx() }
+    val gridPrefetchPx = ((screenWidthPx - gridPadPx) / 3f).toInt().coerceAtLeast(160)
+    val singlePrefetchHeightPx = minOf(screenWidthPx * 0.75f, screenHeightPx * 0.29f)
+        .coerceAtLeast(with(density) { 110.dp.toPx() })
+        .toInt()
+        .coerceAtLeast(240)
+
+    LaunchedEffect(
+        listState,
+        feed.statuses,
+        reading.imageQualityTier,
+        scrollIdleLoadImage,
+        hasHeaderItem,
+        screenWidthPx,
+        singlePrefetchHeightPx,
+        gridPrefetchPx,
+        avatarPrefetchPx,
+    ) {
+        snapshotFlow {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val isScrolling = scrollIdleLoadImage && listState.isScrollInProgress
+            lastVisible to isScrolling
+        }
+            .distinctUntilChanged()
+            .collect { (lastVisibleItemIndex, isPaused) ->
+                if (isPaused || feed.statuses.isEmpty()) return@collect
+                val statusIndex = if (hasHeaderItem) {
+                    (lastVisibleItemIndex - 1).coerceAtLeast(-1)
+                } else {
+                    lastVisibleItemIndex
+                }
+                if (statusIndex < 0) return@collect
+                val targets = collectFeedPrefetchTargets(
+                    statuses = feed.statuses,
+                    lastVisibleIndex = statusIndex,
+                    lookAheadCount = 3,
+                    imageQualityTier = reading.imageQualityTier,
+                )
+                if (targets.isEmpty()) return@collect
+                if (prefetchedUrls.size > 400) {
+                    prefetchedUrls.clear()
+                }
+                val imageLoader = SingletonImageLoader.get(context)
+                targets.forEach { target ->
+                    if (!prefetchedUrls.add(target.url)) return@forEach
+                    val (w, h) = when (target.kind) {
+                        FeedPrefetchKind.AVATAR -> avatarPrefetchPx to avatarPrefetchPx
+                        FeedPrefetchKind.GRID_MEDIA -> gridPrefetchPx to gridPrefetchPx
+                        FeedPrefetchKind.SINGLE_MEDIA -> screenWidthPx to singlePrefetchHeightPx
+                    }
+                    imageLoader.enqueue(
+                        ImageRequest.Builder(context)
+                            .data(target.url)
+                            .size(w, h)
+                            .precision(Precision.INEXACT)
+                            .build(),
+                    )
+                }
+            }
+    }
     val haptics = rememberFolioHaptics()
     val pullRefreshState = rememberPullToRefreshState()
 
@@ -2253,7 +2589,11 @@ private fun TimelineFeedContent(
                         headerContent()
                     }
                 }
-                items(feed.statuses, key = { it.mid }) { status ->
+                items(
+                    items = feed.statuses,
+                    key = { it.mid },
+                    contentType = { statusCardContentType(it) },
+                ) { status ->
                     WeiboStatusCard(
                         status = status,
                         pauseImageLoading = pauseImages,

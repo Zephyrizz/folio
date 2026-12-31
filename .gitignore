@@ -2,6 +2,7 @@
 .gradle/
 .kotlin/
 .idea/
+.agent/
 local.properties
 build/
 **/build/

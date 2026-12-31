@@ -72,9 +72,11 @@ data class StatusDetailUiState(
     val showCommentComposer: Boolean = false,
     val commentComposerTarget: WeiboComment? = null,
     val commentSubmitting: Boolean = false,
+    val commentSentEpoch: Long = 0L,
     val showRepostSheet: Boolean = false,
     val repostInitialText: String = "",
     val repostSubmitting: Boolean = false,
+    val repostSentEpoch: Long = 0L,
     val showSelfEditDialog: Boolean = false,
     val showVisibilityDialog: Boolean = false,
     val showDeleteConfirmDialog: Boolean = false,
@@ -645,24 +647,38 @@ class StatusDetailController(
     }
 
     fun openCommentComposer(replyTo: WeiboComment? = null) {
-        _uiState.update { it.copy(showCommentComposer = true, commentComposerTarget = replyTo) }
+        _uiState.update {
+            it.copy(
+                showCommentComposer = true,
+                commentComposerTarget = replyTo,
+                showRepostSheet = false,
+                repostInitialText = "",
+            )
+        }
+    }
+
+    fun clearCommentComposerTarget() {
+        _uiState.update { it.copy(showCommentComposer = true, commentComposerTarget = null) }
     }
 
     fun closeCommentComposer() {
         _uiState.update { it.copy(showCommentComposer = false, commentComposerTarget = null) }
     }
 
-    fun submitComment(text: String, alsoRepost: Boolean = false) {
+    fun submitComment(
+        text: String,
+        alsoRepost: Boolean = false,
+        replyTo: WeiboComment? = _uiState.value.commentComposerTarget,
+    ) {
         val clean = text.trim()
         if (clean.isEmpty()) return
-        val target = _uiState.value.commentComposerTarget
         val mid = _uiState.value.status.mid
         _uiState.update { it.copy(commentSubmitting = true) }
         scope.launch {
-            val res = if (target == null) {
+            val res = if (replyTo == null) {
                 networkClient.publishComment(mid, clean, alsoRepost = alsoRepost)
             } else {
-                networkClient.publishReply(mid, target.id, clean, alsoRepost = alsoRepost)
+                networkClient.publishReply(mid, replyTo.id, clean, alsoRepost = alsoRepost)
             }
             _uiState.update { it.copy(commentSubmitting = false) }
             when (res) {
@@ -677,11 +693,12 @@ class StatusDetailController(
                             status = updatedStatus,
                             showCommentComposer = false,
                             commentComposerTarget = null,
+                            commentSentEpoch = cur.commentSentEpoch + 1L,
                         )
                     }
                     onToast(if (alsoRepost) "评论并转发成功" else "评论已发送")
                     loadComments(reset = true)
-                    if (target != null && _uiState.value.activeSubCommentRoot != null) {
+                    if (replyTo != null && _uiState.value.activeSubCommentRoot != null) {
                         loadSubComments(reset = true)
                     }
                 }
@@ -691,7 +708,12 @@ class StatusDetailController(
     }
 
     fun openRepostSheet(initialText: String = "") = _uiState.update {
-        it.copy(showRepostSheet = true, repostInitialText = initialText)
+        it.copy(
+            showRepostSheet = true,
+            repostInitialText = initialText,
+            showCommentComposer = false,
+            commentComposerTarget = null,
+        )
     }
 
     fun closeRepostSheet() = _uiState.update {
@@ -711,9 +733,21 @@ class StatusDetailController(
             when (res) {
                 is NetworkResult.Success -> {
                     _uiState.update { cur ->
-                        val updated = cur.status.copy(repostsCount = cur.status.repostsCount + 1)
+                        val updated = cur.status.copy(
+                            repostsCount = cur.status.repostsCount + 1,
+                            reposted = true,
+                        )
                         onStatusMutated(updated)
-                        cur.copy(status = updated, showRepostSheet = false)
+                        if (isFastRepost) {
+                            cur.copy(status = updated)
+                        } else {
+                            cur.copy(
+                                status = updated,
+                                showRepostSheet = false,
+                                repostInitialText = "",
+                                repostSentEpoch = cur.repostSentEpoch + 1L,
+                            )
+                        }
                     }
                     if (!isFastRepost && alsoComment) {
                         loadComments(reset = true)

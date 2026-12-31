@@ -131,4 +131,44 @@ class SearchBackNavigationTest {
         assertEquals(1, hiddenMine.count { it.enabled })
         assertNull(toggleHotSearchCategoryVisibility(hiddenMine, "acg"))
     }
+
+    @Test
+    fun `searchSessionId increments monotonically across searches and preserves on tab switch`() {
+        val landing = SearchDiscoveryUiState()
+        assertEquals(0L, landing.searchSessionId)
+
+        val firstSearch = landing.withSearchSubmitted(keyword = "热搜词", fromLanding = true)
+        assertEquals(1L, firstSearch.searchSessionId)
+
+        val sameQueryTabSwitch = firstSearch.withSearchSubmitted(
+            keyword = "热搜词",
+            fromLanding = true,
+            resetSession = false,
+        )
+        assertEquals(1L, sameQueryTabSwitch.searchSessionId)
+
+        val explicitResearch = sameQueryTabSwitch.withSearchSubmitted(
+            keyword = "热搜词",
+            fromLanding = true,
+            resetSession = true,
+        )
+        assertEquals(2L, explicitResearch.searchSessionId)
+
+        val newKeyword = explicitResearch.withSearchSubmitted(
+            keyword = "新热搜",
+            fromLanding = true,
+            resetSession = false,
+        )
+        assertEquals(3L, newKeyword.searchSessionId)
+
+        val backToLanding = newKeyword.clearedToLanding()
+        assertEquals(3L, backToLanding.searchSessionId)
+
+        val nextHotSearch = backToLanding.withSearchSubmitted(
+            keyword = "热搜词",
+            fromLanding = true,
+            resetSession = false,
+        )
+        assertEquals(4L, nextHotSearch.searchSessionId)
+    }
 }

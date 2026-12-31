@@ -32,6 +32,7 @@ data class SearchDiscoveryUiState(
     val selectedTab: SearchTabType = SearchTabType.STATUS,
     val hasSubmitted: Boolean = false,
     val canReturnToLanding: Boolean = false,
+    val searchSessionId: Long = 0L,
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val hotSearches: List<HotSearchItem> = emptyList(),
@@ -109,13 +110,16 @@ internal fun resolveSearchBackAction(state: SearchDiscoveryUiState): SearchBackA
 internal fun SearchDiscoveryUiState.withSearchSubmitted(
     keyword: String,
     fromLanding: Boolean,
+    resetSession: Boolean = false,
 ): SearchDiscoveryUiState {
     val clean = keyword.trim()
     val queryChanged = clean != query
+    val startNewSession = !hasSubmitted || queryChanged || resetSession
     return copy(
         query = clean,
         hasSubmitted = true,
         canReturnToLanding = fromLanding,
+        searchSessionId = if (startNewSession) searchSessionId + 1L else searchSessionId,
         isLoading = true,
         errorMessage = null,
         statusResults = if (queryChanged) emptyList() else statusResults,
@@ -158,6 +162,7 @@ class SearchDiscoveryViewModel(
 
     private var blacklistRules: List<BlacklistRuleEntity> = emptyList()
     private var searchJob: Job? = null
+    private var loadMoreJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -310,6 +315,8 @@ class SearchDiscoveryViewModel(
         if (q.isBlank()) {
             searchJob?.cancel()
             searchJob = null
+            loadMoreJob?.cancel()
+            loadMoreJob = null
             _uiState.update { it.clearedToLanding() }
         } else {
             _uiState.update { it.copy(query = q) }
@@ -319,6 +326,8 @@ class SearchDiscoveryViewModel(
     fun returnToLanding() {
         searchJob?.cancel()
         searchJob = null
+        loadMoreJob?.cancel()
+        loadMoreJob = null
         _uiState.update { it.clearedToLanding() }
     }
 
@@ -331,29 +340,35 @@ class SearchDiscoveryViewModel(
                 SearchTabType.USER -> _uiState.value.userResults.isEmpty()
                 SearchTabType.TOPIC -> _uiState.value.topicResults.isEmpty()
             }
-            if (needFetch) executeSearch(q)
+            if (needFetch) executeSearch(q, resetSession = false)
         }
     }
 
     fun executeSearch(
         keyword: String = _uiState.value.query,
         fromLanding: Boolean = !_uiState.value.hasSubmitted || _uiState.value.canReturnToLanding,
+        resetSession: Boolean = false,
     ) {
         val clean = keyword.trim()
         if (clean.isBlank()) return
         searchJob?.cancel()
-        _uiState.update { it.withSearchSubmitted(clean, fromLanding = fromLanding) }
+        loadMoreJob?.cancel()
+        loadMoreJob = null
+        _uiState.update { it.withSearchSubmitted(clean, fromLanding = fromLanding, resetSession = resetSession) }
+        val requestSessionId = _uiState.value.searchSessionId
+        val targetTab = _uiState.value.selectedTab
         searchJob = viewModelScope.launch {
             if (_uiState.value.recordSearchHistory) {
                 preferencesRepository.addSearchHistory(clean)
             }
-            when (_uiState.value.selectedTab) {
+            when (targetTab) {
                 SearchTabType.STATUS -> {
                     when (val res = networkClient.searchStatuses(clean, page = 1)) {
                         is NetworkResult.Success -> {
                             val filtered = BlacklistFilterEngine.filter(res.data.statuses, blacklistRules)
-                            _uiState.update {
-                                it.copy(
+                            _uiState.update { cur ->
+                                if (cur.searchSessionId != requestSessionId || !cur.hasSubmitted) return@update cur
+                                cur.copy(
                                     isLoading = false,
                                     statusResults = filtered,
                                     statusPage = 2,
@@ -362,15 +377,17 @@ class SearchDiscoveryViewModel(
                                 )
                             }
                         }
-                        is NetworkResult.Failure -> _uiState.update {
-                            it.copy(isLoading = false, errorMessage = res.error.message)
+                        is NetworkResult.Failure -> _uiState.update { cur ->
+                            if (cur.searchSessionId != requestSessionId || !cur.hasSubmitted) return@update cur
+                            cur.copy(isLoading = false, errorMessage = res.error.message)
                         }
                     }
                 }
                 SearchTabType.USER -> {
                     when (val res = networkClient.searchUsers(clean, page = 1)) {
-                        is NetworkResult.Success -> _uiState.update {
-                            it.copy(
+                        is NetworkResult.Success -> _uiState.update { cur ->
+                            if (cur.searchSessionId != requestSessionId || !cur.hasSubmitted) return@update cur
+                            cur.copy(
                                 isLoading = false,
                                 userResults = res.data.users,
                                 userPage = 2,
@@ -378,22 +395,25 @@ class SearchDiscoveryViewModel(
                                 errorMessage = if (res.data.users.isEmpty()) "未找到匹配「$clean」的用户" else null,
                             )
                         }
-                        is NetworkResult.Failure -> _uiState.update {
-                            it.copy(isLoading = false, errorMessage = res.error.message)
+                        is NetworkResult.Failure -> _uiState.update { cur ->
+                            if (cur.searchSessionId != requestSessionId || !cur.hasSubmitted) return@update cur
+                            cur.copy(isLoading = false, errorMessage = res.error.message)
                         }
                     }
                 }
                 SearchTabType.TOPIC -> {
                     when (val res = networkClient.searchTopicsDetailed(clean, page = 1)) {
-                        is NetworkResult.Success -> _uiState.update {
-                            it.copy(
+                        is NetworkResult.Success -> _uiState.update { cur ->
+                            if (cur.searchSessionId != requestSessionId || !cur.hasSubmitted) return@update cur
+                            cur.copy(
                                 isLoading = false,
                                 topicResults = res.data,
                                 errorMessage = if (res.data.isEmpty()) "未找到匹配「$clean」的话题或超话" else null,
                             )
                         }
-                        is NetworkResult.Failure -> _uiState.update {
-                            it.copy(isLoading = false, errorMessage = res.error.message)
+                        is NetworkResult.Failure -> _uiState.update { cur ->
+                            if (cur.searchSessionId != requestSessionId || !cur.hasSubmitted) return@update cur
+                            cur.copy(isLoading = false, errorMessage = res.error.message)
                         }
                     }
                 }
@@ -404,8 +424,10 @@ class SearchDiscoveryViewModel(
     fun loadMoreCurrentTab() {
         val state = _uiState.value
         val clean = state.query.trim()
-        if (clean.isBlank() || state.isLoading) return
-        viewModelScope.launch {
+        if (clean.isBlank() || state.isLoading || !state.hasSubmitted) return
+        if (loadMoreJob?.isActive == true) return
+        val requestSessionId = state.searchSessionId
+        loadMoreJob = viewModelScope.launch {
             when (state.selectedTab) {
                 SearchTabType.STATUS -> {
                     if (!state.statusHasMore) return@launch
@@ -413,6 +435,7 @@ class SearchDiscoveryViewModel(
                     if (res is NetworkResult.Success) {
                         val filtered = BlacklistFilterEngine.filter(res.data.statuses, blacklistRules)
                         _uiState.update { cur ->
+                            if (cur.searchSessionId != requestSessionId || !cur.hasSubmitted) return@update cur
                             cur.copy(
                                 statusResults = (cur.statusResults + filtered).distinctBy { it.mid },
                                 statusPage = cur.statusPage + 1,
@@ -426,6 +449,7 @@ class SearchDiscoveryViewModel(
                     val res = networkClient.searchUsers(clean, page = state.userPage)
                     if (res is NetworkResult.Success) {
                         _uiState.update { cur ->
+                            if (cur.searchSessionId != requestSessionId || !cur.hasSubmitted) return@update cur
                             cur.copy(
                                 userResults = (cur.userResults + res.data.users).distinctBy { it.user.uid },
                                 userPage = cur.userPage + 1,

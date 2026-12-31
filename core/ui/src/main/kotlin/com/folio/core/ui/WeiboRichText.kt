@@ -23,6 +23,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -132,218 +133,101 @@ fun WeiboRichText(
 ) {
     val context = LocalContext.current
     val highlightColor = linkColor
-    val accentColor = FolioDesign.tokens.accent
     val emojiRevision by WeiboEmojiRegistry.revision.collectAsState()
+    val enableMentions = onMentionClick != null
+    val enableTopics = onTopicClick != null
 
-    val parsed = remember(
+    val currentOnLinkClick by rememberUpdatedState(onLinkClick)
+    val currentOnImageLinkClick by rememberUpdatedState(onImageLinkClick)
+    val currentOnImageLinksClick by rememberUpdatedState(onImageLinksClick)
+    val currentOnMentionClick by rememberUpdatedState(onMentionClick)
+    val currentOnTopicClick by rememberUpdatedState(onTopicClick)
+
+    val structure = remember(
         text,
         links,
         highlightColor,
-        accentColor,
         leadingAuthorName,
         leadingAuthorNameColor,
         showLeadingAuthorBadge,
         trailingSuffix,
         emojiRevision,
-        onLinkClick,
-        onImageLinkClick,
-        onImageLinksClick,
-        onMentionClick,
-        onTopicClick,
+        enableMentions,
+        enableTopics,
     ) {
-        val inlineMap = linkedMapOf<String, InlineTextContent>()
-        val imageTargets = linkedMapOf<String, List<WeiboMediaItem>>()
-        var hasInteractive = false
-        val built = buildAnnotatedString {
-            if (!leadingAuthorName.isNullOrBlank()) {
-                withStyle(
-                    SpanStyle(
-                        color = leadingAuthorNameColor,
-                        fontWeight = FontWeight.Medium,
-                    ),
-                ) {
-                    append(leadingAuthorName)
-                }
-                if (showLeadingAuthorBadge) {
-                    append(" ")
-                    val badgeKey = "author_badge"
-                    appendInlineContent(badgeKey, "[博主]")
-                    inlineMap[badgeKey] = InlineTextContent(
-                        placeholder = PlaceholderCompat.authorBadge(),
-                    ) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            FolioAuthorBadgePill()
-                        }
-                    }
-                }
-                append("：")
-            }
-            var lastIdx = 0
-            richTokenRegex.findAll(text).forEach { match ->
-                if (match.range.first > lastIdx) {
-                    append(text.substring(lastIdx, match.range.first))
-                }
-                val token = match.value
-                when {
-                    token.startsWith("http://", ignoreCase = true) ||
-                        token.startsWith("https://", ignoreCase = true) -> {
-                        val safeRaw = if (token.startsWith("http://", ignoreCase = true)) {
-                            "https://${token.removePrefix("http://").removePrefix("HTTP://")}"
-                        } else {
-                            token
-                        }
-                        val matchedLink = links.firstOrNull { link ->
-                            link.shortUrl.equals(safeRaw, ignoreCase = true) ||
-                                link.shortUrl.equals(token, ignoreCase = true) ||
-                                safeRaw.contains(link.shortUrl.removePrefix("https://"), ignoreCase = true)
-                        }
-                        val resolvedUrl = matchedLink?.originalUrl?.takeIf { it.startsWith("https://") } ?: safeRaw
-                        val isImageLink = matchedLink?.isImage == true ||
-                            matchedLink?.imageItem != null ||
-                            isDirectImageUrl(resolvedUrl)
-
-                        if (isImageLink) {
-                            val fallbackMedia = WeiboMediaItem(
-                                id = "inline_img_${resolvedUrl.hashCode()}",
-                                type = if (resolvedUrl.contains(".gif", ignoreCase = true)) WeiboMediaType.GIF else WeiboMediaType.IMAGE,
-                                thumbnailUrl = resolvedUrl,
-                                largeUrl = resolvedUrl,
-                                originalUrl = resolvedUrl,
-                            )
-                            val targetList = matchedLink?.resolvedImageItems
-                                ?.takeIf { it.isNotEmpty() }
-                                ?: listOf(fallbackMedia)
-                            val key = "img_${imageTargets.size}"
-                            imageTargets[key] = targetList
-                            val iconId = "inline_image_icon"
-                            if (!inlineMap.containsKey(iconId)) {
-                                inlineMap[iconId] = InlineTextContent(
-                                    PlaceholderCompat.imageIcon(highlightColor),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Image,
-                                        contentDescription = null,
-                                        tint = highlightColor,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                }
-                            }
-                            hasInteractive = true
-                            val labelText = if (targetList.size > 1) {
-                                "查看${targetList.size}张图片"
-                            } else {
-                                "查看图片"
-                            }
-                            pushStringAnnotation(tag = TAG_IMAGE_URL, annotation = key)
-                            withStyle(SpanStyle(color = highlightColor)) {
-                                appendInlineContent(id = iconId, alternateText = "[图]")
-                                append(labelText)
-                            }
-                            pop()
-                        } else {
-                            hasInteractive = true
-                            pushStringAnnotation(tag = TAG_URL, annotation = resolvedUrl)
-                            withStyle(SpanStyle(color = highlightColor)) {
-                                append("🔗网页链接")
-                            }
-                            pop()
-                        }
-                    }
-
-                    token.startsWith("[") && token.endsWith("]") -> {
-                        val emojiUrl = WeiboEmojiRegistry.resolve(token)
-                        if (emojiUrl != null) {
-                            val inlineId = "emoji_$token"
-                            if (!inlineMap.containsKey(inlineId)) {
-                                inlineMap[inlineId] = InlineTextContent(
-                                    PlaceholderCompat.emoji(),
-                                ) {
-                                    AsyncImage(
-                                        model = WeiboEmojiCacheManager.localIconFile(context, emojiUrl) ?: emojiUrl,
-                                        contentDescription = token,
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                }
-                            }
-                            appendInlineContent(id = inlineId, alternateText = token)
-                        } else {
-                            append(token)
-                        }
-                    }
-
-                    token.startsWith("@") && onMentionClick != null -> {
-                        val screenName = token.removePrefix("@").trim()
-                        if (screenName.isNotEmpty()) {
-                            hasInteractive = true
-                            pushStringAnnotation(tag = TAG_MENTION, annotation = screenName)
-                            withStyle(SpanStyle(color = highlightColor)) {
-                                append(token)
-                            }
-                            pop()
-                        } else {
-                            withStyle(SpanStyle(color = highlightColor)) {
-                                append(token)
-                            }
-                        }
-                    }
-
-                    token.startsWith("#") && token.endsWith("#") && token.length > 2 && onTopicClick != null -> {
-                        val topicName = token.removeSurrounding("#").trim()
-                        if (topicName.isNotEmpty()) {
-                            hasInteractive = true
-                            pushStringAnnotation(tag = TAG_TOPIC, annotation = topicName)
-                            withStyle(SpanStyle(color = highlightColor)) {
-                                append(token)
-                            }
-                            pop()
-                        } else {
-                            withStyle(SpanStyle(color = highlightColor)) {
-                                append(token)
-                            }
-                        }
-                    }
-
-                    else -> {
-                        withStyle(SpanStyle(color = highlightColor)) {
-                            append(token)
-                        }
-                    }
-                }
-                lastIdx = match.range.last + 1
-            }
-            if (lastIdx < text.length) {
-                append(text.substring(lastIdx))
-            }
-            if (!trailingSuffix.isNullOrBlank()) {
-                withStyle(SpanStyle(color = highlightColor)) {
-                    append(trailingSuffix)
-                }
-            }
-        }
-        ParsedRichText(
-            annotated = built,
-            inlineContent = inlineMap,
-            imageTargets = imageTargets,
-            hasInteractive = hasInteractive,
+        parseWeiboRichTextData(
+            text = text,
+            links = links,
+            highlightColorArgb = highlightColor.value.toLong(),
+            leadingAuthorName = leadingAuthorName,
+            leadingAuthorNameColorArgb = leadingAuthorNameColor.value.toLong(),
+            showLeadingAuthorBadge = showLeadingAuthorBadge,
+            trailingSuffix = trailingSuffix,
+            emojiRevision = emojiRevision,
+            enableMentions = enableMentions,
+            enableTopics = enableTopics,
+            emojiResolver = WeiboEmojiRegistry::resolve,
         )
     }
 
-    var layoutResult by remember(parsed.annotated) { mutableStateOf<TextLayoutResult?>(null) }
+    val inlineContent = remember(structure, highlightColor, context) {
+        if (!structure.hasAuthorBadge && !structure.hasInlineImageIcon && structure.emojiTokens.isEmpty()) {
+            emptyMap()
+        } else {
+            val inlineMap = linkedMapOf<String, InlineTextContent>()
+            if (structure.hasAuthorBadge) {
+                inlineMap[INLINE_AUTHOR_BADGE_ID] = InlineTextContent(
+                    placeholder = PlaceholderCompat.authorBadge(),
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        FolioAuthorBadgePill()
+                    }
+                }
+            }
+            if (structure.hasInlineImageIcon) {
+                inlineMap[INLINE_IMAGE_ICON_ID] = InlineTextContent(
+                    PlaceholderCompat.imageIcon(highlightColor),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Image,
+                        contentDescription = null,
+                        tint = highlightColor,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            structure.emojiTokens.forEach { (inlineId, emojiUrl) ->
+                val tokenLabel = inlineId.removePrefix("emoji_")
+                inlineMap[inlineId] = InlineTextContent(
+                    PlaceholderCompat.emoji(),
+                ) {
+                    AsyncImage(
+                        model = WeiboEmojiCacheManager.localIconFile(context, emojiUrl) ?: emojiUrl,
+                        contentDescription = tokenLabel,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            inlineMap
+        }
+    }
 
-    val hitModifier = if (parsed.hasInteractive) {
-        Modifier.pointerInput(parsed) {
+    var layoutResult by remember(structure.annotated) { mutableStateOf<TextLayoutResult?>(null) }
+
+    val hitModifier = if (structure.hasInteractive) {
+        Modifier.pointerInput(structure) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val layout = layoutResult ?: return@awaitEachGesture
-                val startRange = findRichTextAnnotationAt(parsed.annotated, layout, down.position)
+                val startRange = findRichTextAnnotationAt(structure.annotated, layout, down.position)
                     ?: return@awaitEachGesture
                 val up = waitForUpOrCancellation() ?: return@awaitEachGesture
                 val endLayout = layoutResult ?: return@awaitEachGesture
-                val endRange = findRichTextAnnotationAt(parsed.annotated, endLayout, up.position)
+                val endRange = findRichTextAnnotationAt(structure.annotated, endLayout, up.position)
                     ?: return@awaitEachGesture
                 if (endRange.tag == startRange.tag &&
                     endRange.start == startRange.start &&
@@ -352,11 +236,13 @@ fun WeiboRichText(
                     up.consume()
                     when (endRange.tag) {
                         TAG_IMAGE_URL -> {
-                            val mediaList = parsed.imageTargets[endRange.item].orEmpty()
+                            val mediaList = structure.imageTargets[endRange.item].orEmpty()
                             if (mediaList.isNotEmpty()) {
+                                val multiCb = currentOnImageLinksClick
+                                val singleCb = currentOnImageLinkClick
                                 when {
-                                    onImageLinksClick != null -> onImageLinksClick(mediaList)
-                                    onImageLinkClick != null -> onImageLinkClick(mediaList.first())
+                                    multiCb != null -> multiCb(mediaList)
+                                    singleCb != null -> singleCb(mediaList.first())
                                     else -> {
                                         val first = mediaList.first()
                                         val fallbackUrl = first.originalUrl.ifBlank { first.largeUrl }
@@ -371,16 +257,17 @@ fun WeiboRichText(
                         }
                         TAG_URL -> {
                             val resolvedUrl = endRange.item
-                            if (onLinkClick != null) {
-                                onLinkClick(resolvedUrl)
+                            val linkCb = currentOnLinkClick
+                            if (linkCb != null) {
+                                linkCb(resolvedUrl)
                             } else if (resolvedUrl.startsWith("https://")) {
                                 runCatching {
                                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(resolvedUrl)))
                                 }
                             }
                         }
-                        TAG_MENTION -> onMentionClick?.invoke(endRange.item)
-                        TAG_TOPIC -> onTopicClick?.invoke(endRange.item)
+                        TAG_MENTION -> currentOnMentionClick?.invoke(endRange.item)
+                        TAG_TOPIC -> currentOnTopicClick?.invoke(endRange.item)
                     }
                 }
             }
@@ -390,8 +277,8 @@ fun WeiboRichText(
     }
 
     Text(
-        text = parsed.annotated,
-        inlineContent = parsed.inlineContent,
+        text = structure.annotated,
+        inlineContent = inlineContent,
         style = style,
         color = color,
         maxLines = maxLines,
@@ -404,12 +291,251 @@ fun WeiboRichText(
     )
 }
 
-private data class ParsedRichText(
+private const val INLINE_AUTHOR_BADGE_ID = "author_badge"
+private const val INLINE_IMAGE_ICON_ID = "inline_image_icon"
+private const val RICH_TEXT_CACHE_CAPACITY = 256
+
+internal data class RichTextCacheKey(
+    val text: String,
+    val links: List<WeiboLinkItem>,
+    val highlightColorArgb: Long,
+    val leadingAuthorName: String?,
+    val leadingAuthorNameColorArgb: Long,
+    val showLeadingAuthorBadge: Boolean,
+    val trailingSuffix: String?,
+    val emojiRevision: Int,
+    val enableMentions: Boolean,
+    val enableTopics: Boolean,
+)
+
+/**
+ * Pure immutable parsed rich-text structure safe to share in a bounded LRU cache.
+ * Never retains Android Context or composable lambdas.
+ */
+internal data class CachedRichTextStructure(
     val annotated: AnnotatedString,
-    val inlineContent: Map<String, InlineTextContent>,
     val imageTargets: Map<String, List<WeiboMediaItem>>,
+    val emojiTokens: Map<String, String>,
+    val hasAuthorBadge: Boolean,
+    val hasInlineImageIcon: Boolean,
     val hasInteractive: Boolean,
 )
+
+internal class BoundedRichTextCache(private val maxSize: Int = RICH_TEXT_CACHE_CAPACITY) {
+    private val map = object : LinkedHashMap<RichTextCacheKey, CachedRichTextStructure>(maxSize, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<RichTextCacheKey, CachedRichTextStructure>?,
+        ): Boolean = size > maxSize
+    }
+
+    @Synchronized
+    fun get(key: RichTextCacheKey): CachedRichTextStructure? = map[key]
+
+    @Synchronized
+    fun put(key: RichTextCacheKey, value: CachedRichTextStructure) {
+        map[key] = value
+    }
+
+    @Synchronized
+    fun clear() {
+        map.clear()
+    }
+
+    @Synchronized
+    fun size(): Int = map.size
+}
+
+private val sharedRichTextCache = BoundedRichTextCache(RICH_TEXT_CACHE_CAPACITY)
+
+internal fun clearWeiboRichTextCacheForTests() {
+    sharedRichTextCache.clear()
+}
+
+internal fun parseWeiboRichTextData(
+    text: String,
+    links: List<WeiboLinkItem> = emptyList(),
+    highlightColorArgb: Long,
+    leadingAuthorName: String? = null,
+    leadingAuthorNameColorArgb: Long = highlightColorArgb,
+    showLeadingAuthorBadge: Boolean = false,
+    trailingSuffix: String? = null,
+    emojiRevision: Int = 0,
+    enableMentions: Boolean = false,
+    enableTopics: Boolean = false,
+    emojiResolver: (String) -> String? = WeiboEmojiRegistry::resolve,
+    cache: BoundedRichTextCache? = sharedRichTextCache,
+): CachedRichTextStructure {
+    val key = RichTextCacheKey(
+        text = text,
+        links = links,
+        highlightColorArgb = highlightColorArgb,
+        leadingAuthorName = leadingAuthorName,
+        leadingAuthorNameColorArgb = leadingAuthorNameColorArgb,
+        showLeadingAuthorBadge = showLeadingAuthorBadge,
+        trailingSuffix = trailingSuffix,
+        emojiRevision = emojiRevision,
+        enableMentions = enableMentions,
+        enableTopics = enableTopics,
+    )
+    cache?.get(key)?.let { return it }
+
+    val highlightColor = Color(highlightColorArgb.toULong())
+    val leadingAuthorNameColor = Color(leadingAuthorNameColorArgb.toULong())
+    val imageTargets = linkedMapOf<String, List<WeiboMediaItem>>()
+    val emojiTokens = linkedMapOf<String, String>()
+    var hasAuthorBadge = false
+    var hasInlineImageIcon = false
+    var hasInteractive = false
+
+    val built = buildAnnotatedString {
+        if (!leadingAuthorName.isNullOrBlank()) {
+            withStyle(
+                SpanStyle(
+                    color = leadingAuthorNameColor,
+                    fontWeight = FontWeight.Medium,
+                ),
+            ) {
+                append(leadingAuthorName)
+            }
+            if (showLeadingAuthorBadge) {
+                append(" ")
+                appendInlineContent(INLINE_AUTHOR_BADGE_ID, "[博主]")
+                hasAuthorBadge = true
+            }
+            append("：")
+        }
+        var lastIdx = 0
+        richTokenRegex.findAll(text).forEach { match ->
+            if (match.range.first > lastIdx) {
+                append(text.substring(lastIdx, match.range.first))
+            }
+            val token = match.value
+            when {
+                token.startsWith("http://", ignoreCase = true) ||
+                    token.startsWith("https://", ignoreCase = true) -> {
+                    val safeRaw = if (token.startsWith("http://", ignoreCase = true)) {
+                        "https://${token.removePrefix("http://").removePrefix("HTTP://")}"
+                    } else {
+                        token
+                    }
+                    val matchedLink = links.firstOrNull { link ->
+                        link.shortUrl.equals(safeRaw, ignoreCase = true) ||
+                            link.shortUrl.equals(token, ignoreCase = true) ||
+                            safeRaw.contains(link.shortUrl.removePrefix("https://"), ignoreCase = true)
+                    }
+                    val resolvedUrl = matchedLink?.originalUrl?.takeIf { it.startsWith("https://") } ?: safeRaw
+                    val isImageLink = matchedLink?.isImage == true ||
+                        matchedLink?.imageItem != null ||
+                        isDirectImageUrl(resolvedUrl)
+
+                    if (isImageLink) {
+                        val fallbackMedia = WeiboMediaItem(
+                            id = "inline_img_${resolvedUrl.hashCode()}",
+                            type = if (resolvedUrl.contains(".gif", ignoreCase = true)) WeiboMediaType.GIF else WeiboMediaType.IMAGE,
+                            thumbnailUrl = resolvedUrl,
+                            largeUrl = resolvedUrl,
+                            originalUrl = resolvedUrl,
+                        )
+                        val targetList = matchedLink?.resolvedImageItems
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: listOf(fallbackMedia)
+                        val imgKey = "img_${imageTargets.size}"
+                        imageTargets[imgKey] = targetList
+                        hasInlineImageIcon = true
+                        hasInteractive = true
+                        val labelText = if (targetList.size > 1) {
+                            "查看${targetList.size}张图片"
+                        } else {
+                            "查看图片"
+                        }
+                        pushStringAnnotation(tag = TAG_IMAGE_URL, annotation = imgKey)
+                        withStyle(SpanStyle(color = highlightColor)) {
+                            appendInlineContent(id = INLINE_IMAGE_ICON_ID, alternateText = "[图]")
+                            append(labelText)
+                        }
+                        pop()
+                    } else {
+                        hasInteractive = true
+                        pushStringAnnotation(tag = TAG_URL, annotation = resolvedUrl)
+                        withStyle(SpanStyle(color = highlightColor)) {
+                            append("🔗网页链接")
+                        }
+                        pop()
+                    }
+                }
+
+                token.startsWith("[") && token.endsWith("]") -> {
+                    val emojiUrl = emojiResolver(token)
+                    if (emojiUrl != null) {
+                        val inlineId = "emoji_$token"
+                        emojiTokens.putIfAbsent(inlineId, emojiUrl)
+                        appendInlineContent(id = inlineId, alternateText = token)
+                    } else {
+                        append(token)
+                    }
+                }
+
+                token.startsWith("@") && enableMentions -> {
+                    val screenName = token.removePrefix("@").trim()
+                    if (screenName.isNotEmpty()) {
+                        hasInteractive = true
+                        pushStringAnnotation(tag = TAG_MENTION, annotation = screenName)
+                        withStyle(SpanStyle(color = highlightColor)) {
+                            append(token)
+                        }
+                        pop()
+                    } else {
+                        withStyle(SpanStyle(color = highlightColor)) {
+                            append(token)
+                        }
+                    }
+                }
+
+                token.startsWith("#") && token.endsWith("#") && token.length > 2 && enableTopics -> {
+                    val topicName = token.removeSurrounding("#").trim()
+                    if (topicName.isNotEmpty()) {
+                        hasInteractive = true
+                        pushStringAnnotation(tag = TAG_TOPIC, annotation = topicName)
+                        withStyle(SpanStyle(color = highlightColor)) {
+                            append(token)
+                        }
+                        pop()
+                    } else {
+                        withStyle(SpanStyle(color = highlightColor)) {
+                            append(token)
+                        }
+                    }
+                }
+
+                else -> {
+                    withStyle(SpanStyle(color = highlightColor)) {
+                        append(token)
+                    }
+                }
+            }
+            lastIdx = match.range.last + 1
+        }
+        if (lastIdx < text.length) {
+            append(text.substring(lastIdx))
+        }
+        if (!trailingSuffix.isNullOrBlank()) {
+            withStyle(SpanStyle(color = highlightColor)) {
+                append(trailingSuffix)
+            }
+        }
+    }
+
+    return CachedRichTextStructure(
+        annotated = built,
+        imageTargets = imageTargets,
+        emojiTokens = emojiTokens,
+        hasAuthorBadge = hasAuthorBadge,
+        hasInlineImageIcon = hasInlineImageIcon,
+        hasInteractive = hasInteractive,
+    ).also {
+        cache?.put(key, it)
+    }
+}
 
 private object PlaceholderCompat {
     fun imageIcon(@Suppress("UNUSED_PARAMETER") tint: Color) =

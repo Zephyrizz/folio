@@ -226,4 +226,49 @@ class ModernFeatureParserTest {
         assertEquals(0, snap.weiboComCookieCount)
         assertNull(store.currentStToken())
     }
+
+    @Test
+    fun `video duration parser handles floating point and hour-long durations`() {
+        val sampleJson = """
+            {
+              "ok": 1,
+              "statuses": [
+                {
+                  "idstr": "7001",
+                  "text_raw": "浮点时长视频",
+                  "user": { "screen_name": "Vid1" },
+                  "page_info": {
+                    "type": "video",
+                    "object_id": "1034:float",
+                    "page_pic": { "url": "https://wx1.sinaimg.cn/large/cover1.jpg" },
+                    "media_info": {
+                      "duration": 12.6,
+                      "mp4_hd_url": "https://f.video.weibocdn.com/v1.mp4"
+                    }
+                  }
+                },
+                {
+                  "idstr": "7002",
+                  "text_raw": "超一小时视频",
+                  "user": { "screen_name": "Vid2" },
+                  "page_info": {
+                    "type": "video",
+                    "object_id": "1034:hour",
+                    "page_pic": { "url": "https://wx1.sinaimg.cn/large/cover2.jpg" },
+                    "media_info": {
+                      "duration": 3665,
+                      "mp4_hd_url": "https://f.video.weibocdn.com/v2.mp4"
+                    }
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val root = Json.parseToJsonElement(sampleJson).jsonObject
+        val statuses = WeiboJsonParser.parseTimelinePage(root).statuses
+        assertEquals(2, statuses.size)
+        assertEquals("0:13", statuses[0].mediaItems.first().durationText)
+        assertEquals("1:01:05", statuses[1].mediaItems.first().durationText)
+    }
 }

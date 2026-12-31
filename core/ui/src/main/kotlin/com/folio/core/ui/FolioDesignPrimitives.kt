@@ -135,21 +135,30 @@ fun Modifier.folioFrostedSurfaceShadow(cornerRadius: Dp = 16.dp): Modifier =
 @Composable
 private fun Modifier.folioDualGlassShadow(cornerRadius: Dp?): Modifier {
     val isDark = FolioDesign.tokens.isDark
+    val density = LocalDensity.current
     val ambientShadow = if (isDark) Color(0xB8000000) else Color(0x26111111)
     val nearShadow = if (isDark) Color(0x88000000) else Color(0x16111111)
+    val ambientPaint = remember(isDark, density) {
+        with(density) {
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.TRANSPARENT
+                setShadowLayer(24.dp.toPx(), 0f, 10.dp.toPx(), ambientShadow.toArgb())
+            }
+        }
+    }
+    val nearPaint = remember(isDark, density) {
+        with(density) {
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.TRANSPARENT
+                setShadowLayer(6.dp.toPx(), 0f, 2.dp.toPx(), nearShadow.toArgb())
+            }
+        }
+    }
 
     return this.drawBehind {
-        val radius = cornerRadius?.toPx() ?: (size.height / 2f)
+        val maxRadius = size.height / 2f
+        val radius = (cornerRadius?.toPx() ?: maxRadius).coerceAtMost(maxRadius)
         drawIntoCanvas { canvas ->
-            val ambientPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = android.graphics.Color.TRANSPARENT
-                setShadowLayer(
-                    24.dp.toPx(),
-                    0f,
-                    10.dp.toPx(),
-                    ambientShadow.toArgb(),
-                )
-            }
             canvas.nativeCanvas.drawRoundRect(
                 0f,
                 0f,
@@ -159,15 +168,6 @@ private fun Modifier.folioDualGlassShadow(cornerRadius: Dp?): Modifier {
                 radius,
                 ambientPaint,
             )
-            val nearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = android.graphics.Color.TRANSPARENT
-                setShadowLayer(
-                    6.dp.toPx(),
-                    0f,
-                    2.dp.toPx(),
-                    nearShadow.toArgb(),
-                )
-            }
             canvas.nativeCanvas.drawRoundRect(
                 0f,
                 0f,
@@ -188,28 +188,30 @@ private fun Modifier.folioDualGlassShadow(cornerRadius: Dp?): Modifier {
 @Composable
 fun FolioFrostedDockBackdrop(
     backdropLayer: GraphicsLayer?,
-    backdropOffset: Offset,
+    backdropOffset: Offset = Offset.Zero,
     modifier: Modifier = Modifier,
+    backdropOffsetProvider: (() -> Offset)? = null,
 ) {
     val isDark = FolioDesign.tokens.isDark
     val supportsBackdropBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdropLayer != null
     FolioFrostedBackdropImpl(
         backdropLayer = backdropLayer,
         backdropOffset = backdropOffset,
+        backdropOffsetProvider = backdropOffsetProvider,
         clipShape = CircleShape,
         cornerRadius = null,
         blurRadius = 22.dp,
         glassFillTop = when {
-            isDark && supportsBackdropBlur -> Color(0xD418181F)
-            isDark -> Color(0xF015151B)
-            supportsBackdropBlur -> Color(0xD4F3F3F7)
-            else -> Color(0xF2F2F2F6)
+            isDark && supportsBackdropBlur -> Color(0xD8202026)
+            isDark -> Color(0xF21E1E23)
+            supportsBackdropBlur -> Color(0xD8F1F1F4)
+            else -> Color(0xF2EFEFF2)
         },
         glassFillBottom = when {
-            isDark && supportsBackdropBlur -> Color(0xCA121217)
-            isDark -> Color(0xEB101015)
-            supportsBackdropBlur -> Color(0xCAECECF1)
-            else -> Color(0xECEBEBF0)
+            isDark && supportsBackdropBlur -> Color(0xCE19191E)
+            isDark -> Color(0xED19191E)
+            supportsBackdropBlur -> Color(0xCEEAEAEF)
+            else -> Color(0xECEAEAEF)
         },
         modifier = modifier,
     )
@@ -221,31 +223,71 @@ fun FolioFrostedDockBackdrop(
 @Composable
 fun FolioFrostedSurfaceBackdrop(
     backdropLayer: GraphicsLayer?,
-    backdropOffset: Offset,
+    backdropOffset: Offset = Offset.Zero,
     cornerRadius: Dp = 16.dp,
     blurRadius: Dp = 24.dp,
     modifier: Modifier = Modifier,
+    backdropOffsetProvider: (() -> Offset)? = null,
 ) {
     val isDark = FolioDesign.tokens.isDark
     val supportsBackdropBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdropLayer != null
     FolioFrostedBackdropImpl(
         backdropLayer = backdropLayer,
         backdropOffset = backdropOffset,
+        backdropOffsetProvider = backdropOffsetProvider,
         clipShape = RoundedCornerShape(cornerRadius),
         cornerRadius = cornerRadius,
         blurRadius = blurRadius,
         glassFillTop = when {
-            isDark && supportsBackdropBlur -> Color(0xCC18181F)
-            isDark -> Color(0xF015151B)
-            supportsBackdropBlur -> Color(0xCCF7F7FA)
-            else -> Color(0xF2F5F5F8)
+            isDark && supportsBackdropBlur -> Color(0xD4222228)
+            isDark -> Color(0xF2202026)
+            supportsBackdropBlur -> Color(0xD4F6F6F8)
+            else -> Color(0xF2F4F4F7)
         },
         glassFillBottom = when {
-            isDark && supportsBackdropBlur -> Color(0xC2121217)
-            isDark -> Color(0xEB101015)
-            supportsBackdropBlur -> Color(0xC2EFEFF4)
-            else -> Color(0xECECECF1)
+            isDark && supportsBackdropBlur -> Color(0xC81B1B21)
+            isDark -> Color(0xED1B1B21)
+            supportsBackdropBlur -> Color(0xC8EFEFF3)
+            else -> Color(0xECECECF0)
         },
+        modifier = modifier,
+    )
+}
+
+/**
+ * Real-time frosted acrylic backdrop layer for morphing capsules whose position tracks IME frames.
+ * Reads [backdropOffsetProvider] strictly in the draw phase to avoid per-frame recomposition.
+ */
+@Composable
+fun FolioFrostedCapsuleBackdrop(
+    backdropLayer: GraphicsLayer?,
+    backdropOffsetProvider: () -> Offset,
+    cornerRadius: Dp = 27.dp,
+    modifier: Modifier = Modifier,
+) {
+    val isDark = FolioDesign.tokens.isDark
+    val supportsBackdropBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdropLayer != null
+    FolioFrostedBackdropImpl(
+        backdropLayer = backdropLayer,
+        backdropOffset = Offset.Zero,
+        backdropOffsetProvider = backdropOffsetProvider,
+        clipShape = RoundedCornerShape(cornerRadius),
+        cornerRadius = cornerRadius,
+        blurRadius = if (isDark) 28.dp else 24.dp,
+        glassFillTop = when {
+            isDark && supportsBackdropBlur -> Color(0xE8282830)
+            isDark -> Color(0xF526262E)
+            supportsBackdropBlur -> Color(0xDEF2F2F5)
+            else -> Color(0xF2F0F0F4)
+        },
+        glassFillBottom = when {
+            isDark && supportsBackdropBlur -> Color(0xE0202027)
+            isDark -> Color(0xF21F1F26)
+            supportsBackdropBlur -> Color(0xD4EAEAEF)
+            else -> Color(0xECEAEAEF)
+        },
+        innerRimTopOverride = if (isDark) Color(0x36FFFFFF) else null,
+        outerBorderOverride = if (isDark) Color(0x34F5F5F7) else null,
         modifier = modifier,
     )
 }
@@ -260,26 +302,35 @@ private fun FolioFrostedBackdropImpl(
     glassFillTop: Color,
     glassFillBottom: Color,
     modifier: Modifier = Modifier,
+    backdropOffsetProvider: (() -> Offset)? = null,
+    innerRimTopOverride: Color? = null,
+    outerBorderOverride: Color? = null,
 ) {
     val isDark = FolioDesign.tokens.isDark
-    val supportsBackdropBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdropLayer != null
-    val innerRimTop = if (isDark) Color(0x28FFFFFF) else Color(0xEEFFFFFF)
+    val innerRimTop = innerRimTopOverride ?: if (isDark) Color(0x28FFFFFF) else Color(0xEEFFFFFF)
     val innerRimBottom = if (isDark) Color(0x55000000) else Color(0x12111111)
-    val outerBorder = if (isDark) Color(0x2CF5F5F7) else Color(0x20111111)
+    val outerBorder = outerBorderOverride ?: if (isDark) Color(0x2CF5F5F7) else Color(0x20111111)
+    val fillBrush = remember(glassFillTop, glassFillBottom) {
+        Brush.verticalGradient(colors = listOf(glassFillTop, glassFillBottom))
+    }
+    val rimBrush = remember(innerRimTop, innerRimBottom) {
+        Brush.verticalGradient(colors = listOf(innerRimTop, Color.Transparent, innerRimBottom))
+    }
 
     Box(modifier = modifier.clip(clipShape)) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdropLayer != null) {
             val blurPx = with(LocalDensity.current) { blurRadius.toPx() }
+            val cachedBlurEffect = remember(blurPx) { BlurEffect(blurPx, blurPx, TileMode.Clamp) }
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .graphicsLayer {
-                        renderEffect = BlurEffect(blurPx, blurPx, TileMode.Clamp)
+                        renderEffect = cachedBlurEffect
                         clip = true
-                        shape = clipShape
                     }
                     .drawBehind {
-                        translate(left = -backdropOffset.x, top = -backdropOffset.y) {
+                        val offset = backdropOffsetProvider?.invoke() ?: backdropOffset
+                        translate(left = -offset.x, top = -offset.y) {
                             drawLayer(backdropLayer)
                         }
                     },
@@ -289,21 +340,16 @@ private fun FolioFrostedBackdropImpl(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .background(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(glassFillTop, glassFillBottom),
-                    ),
-                )
+                .background(brush = fillBrush)
                 .drawWithContent {
                     drawContent()
                     val strokePx = 1.dp.toPx()
                     val inset = strokePx / 2f
-                    val radiusPx = cornerRadius?.toPx() ?: (size.height / 2f)
+                    val maxRadiusPx = size.height / 2f
+                    val radiusPx = (cornerRadius?.toPx() ?: maxRadiusPx).coerceAtMost(maxRadiusPx)
                     val corner = CornerRadius(radiusPx, radiusPx)
                     drawRoundRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(innerRimTop, Color.Transparent, innerRimBottom),
-                        ),
+                        brush = rimBrush,
                         topLeft = Offset(inset + 0.5.dp.toPx(), inset + 0.5.dp.toPx()),
                         size = Size(
                             size.width - (inset + 0.5.dp.toPx()) * 2f,
@@ -332,24 +378,32 @@ private fun FolioFrostedBackdropImpl(
 fun Modifier.folioDockActivePill(): Modifier {
     val tokens = FolioDesign.tokens
     val isDark = tokens.isDark
-    val fill = if (isDark) Color(0xFF202027) else Color(0xFFFFFFFF)
+    val density = LocalDensity.current
+    val fill = if (isDark) Color(0xFF2B2B33) else Color(0xFFFAFAFC)
     val rimTop = if (isDark) Color(0x22FFFFFF) else Color(0xF0FFFFFF)
     val rimBottom = if (isDark) Color(0x66000000) else Color(0x10111111)
     val contactShadow = if (isDark) Color(0x80000000) else Color(0x18111111)
+    val shadowPaint = remember(isDark, density) {
+        with(density) {
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.TRANSPARENT
+                setShadowLayer(
+                    8.dp.toPx(),
+                    0f,
+                    2.5.dp.toPx(),
+                    contactShadow.toArgb(),
+                )
+            }
+        }
+    }
+    val rimBrush = remember(isDark) {
+        Brush.verticalGradient(colors = listOf(rimTop, Color.Transparent, rimBottom))
+    }
 
     return this
         .drawBehind {
             val radius = size.height / 2f
             drawIntoCanvas { canvas ->
-                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = android.graphics.Color.TRANSPARENT
-                    setShadowLayer(
-                        8.dp.toPx(),
-                        0f,
-                        2.5.dp.toPx(),
-                        contactShadow.toArgb(),
-                    )
-                }
                 canvas.nativeCanvas.drawRoundRect(
                     0f,
                     0f,
@@ -357,7 +411,7 @@ fun Modifier.folioDockActivePill(): Modifier {
                     size.height,
                     radius,
                     radius,
-                    p,
+                    shadowPaint,
                 )
             }
         }
@@ -369,9 +423,7 @@ fun Modifier.folioDockActivePill(): Modifier {
             val inset = strokePx / 2f
             val corner = CornerRadius(size.height / 2f, size.height / 2f)
             drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(rimTop, Color.Transparent, rimBottom),
-                ),
+                brush = rimBrush,
                 topLeft = Offset(inset, inset),
                 size = Size(size.width - strokePx, size.height - strokePx),
                 cornerRadius = corner,
@@ -424,7 +476,7 @@ fun FolioTactilePillButton(
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.95f else 1f,
-        animationSpec = tween(160, easing = FolioEaseOut),
+        animationSpec = FolioMotion.pressSpring(),
         label = "pillScale",
     )
     val bg by animateColorAsState(
@@ -434,7 +486,7 @@ fun FolioTactilePillButton(
             pressed -> tokens.surfacePressed
             else -> tokens.surface
         },
-        animationSpec = tween(160, easing = FolioEaseOut),
+        animationSpec = FolioMotion.colorSpec(),
         label = "pillBg",
     )
     val fg = if (accent) Color.White else tokens.inkPrimary
@@ -634,12 +686,12 @@ fun FolioSwitch(
     val haptics = rememberFolioHaptics()
     val trackColor by animateColorAsState(
         targetValue = if (checked) tokens.accent else tokens.hairlineStrong,
-        animationSpec = tween(240, easing = FolioEaseOut),
+        animationSpec = FolioMotion.colorSpec(),
         label = "switchTrack",
     )
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) 21.dp else 3.dp,
-        animationSpec = tween(260, easing = FolioEaseOut),
+        animationSpec = FolioMotion.microDpSpring(),
         label = "switchThumb",
     )
 
@@ -747,12 +799,12 @@ fun FolioCircleIconButton(
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.93f else 1f,
-        animationSpec = tween(160, easing = FolioEaseOut),
+        animationSpec = FolioMotion.pressSpring(),
         label = "circleBtnScale",
     )
     val bg by animateColorAsState(
         targetValue = if (pressed) pressedColor else containerColor,
-        animationSpec = tween(160, easing = FolioEaseOut),
+        animationSpec = FolioMotion.colorSpec(),
         label = "circleBtnBg",
     )
 

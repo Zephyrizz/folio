@@ -86,7 +86,7 @@ enum class UnreadBadgeCategory(val key: String, val label: String) {
 }
 
 enum class AccentPreset(val label: String) {
-    CLASSIC_GALLERY("画廊原版"),
+    CLASSIC_GALLERY("原版"),
     APPLE_BLUE("苹果蓝"),
     BRAUN_ORANGE("博朗橙"),
     FOREST_GREEN("森林绿"),
@@ -206,12 +206,14 @@ data class FolioUserPreferences(
     val galleryImageQuality: ImageViewQuality = ImageViewQuality.AUTO,
     val saveOriginalImageByDefault: Boolean = true,
     val videoQualityPreference: VideoQualityPreference = VideoQualityPreference.AUTO,
+    val showMediaInfoBadges: Boolean = false,
     val defaultCommentSort: CommentSortPreference = CommentSortPreference.HOT,
     val showAuthorBadgeInComments: Boolean = true,
     val openLinksInExternalBrowser: Boolean = false,
     val showStatusDividers: Boolean = true,
     val hideHotTab: Boolean = false,
     val hapticsEnabled: Boolean = true,
+    val predictiveBackEnabled: Boolean = true,
     val homeSwipeMode: HomeSwipeMode = HomeSwipeMode.BOTTOM_BAR,
     val doubleTapTopBarRefresh: Boolean = true,
     val autoRefreshOnLaunch: Boolean = true,
@@ -426,12 +428,14 @@ class FolioPreferencesRepository(
             galleryImageQuality = galleryImageQuality,
             saveOriginalImageByDefault = prefs[KEY_SAVE_ORIGINAL_IMAGE] ?: true,
             videoQualityPreference = videoQualityPreference,
+            showMediaInfoBadges = prefs[KEY_SHOW_MEDIA_INFO_BADGES] ?: false,
             defaultCommentSort = defaultCommentSort,
             showAuthorBadgeInComments = prefs[KEY_SHOW_AUTHOR_BADGE_IN_COMMENTS] ?: true,
             openLinksInExternalBrowser = prefs[KEY_OPEN_LINKS_EXTERNAL] ?: false,
             showStatusDividers = prefs[KEY_SHOW_STATUS_DIVIDERS] ?: true,
             hideHotTab = prefs[KEY_HIDE_HOT_TAB] ?: false,
             hapticsEnabled = prefs[KEY_HAPTICS_ENABLED] ?: true,
+            predictiveBackEnabled = prefs[KEY_PREDICTIVE_BACK] ?: true,
             homeSwipeMode = homeSwipeMode,
             doubleTapTopBarRefresh = prefs[KEY_DOUBLE_TAP_TOP_BAR_REFRESH] ?: true,
             autoRefreshOnLaunch = prefs[KEY_AUTO_REFRESH_ON_LAUNCH] ?: true,
@@ -543,6 +547,10 @@ class FolioPreferencesRepository(
         context.folioDataStore.edit { it[KEY_VIDEO_QUALITY_PREF] = pref.name }
     }
 
+    suspend fun setShowMediaInfoBadges(enabled: Boolean) {
+        context.folioDataStore.edit { it[KEY_SHOW_MEDIA_INFO_BADGES] = enabled }
+    }
+
     suspend fun setDefaultCommentSort(pref: CommentSortPreference) {
         context.folioDataStore.edit { it[KEY_DEFAULT_COMMENT_SORT] = pref.name }
     }
@@ -565,6 +573,10 @@ class FolioPreferencesRepository(
 
     suspend fun setHapticsEnabled(enabled: Boolean) {
         context.folioDataStore.edit { it[KEY_HAPTICS_ENABLED] = enabled }
+    }
+
+    suspend fun setPredictiveBackEnabled(enabled: Boolean) {
+        context.folioDataStore.edit { it[KEY_PREDICTIVE_BACK] = enabled }
     }
 
     suspend fun setHomeSwipeMode(mode: HomeSwipeMode) {
@@ -753,12 +765,14 @@ class FolioPreferencesRepository(
             prefs[KEY_GALLERY_IMAGE_QUALITY] = galleryQuality.name
             prefs[KEY_SAVE_ORIGINAL_IMAGE] = snapshot.saveOriginalImageByDefault
             prefs[KEY_VIDEO_QUALITY_PREF] = videoQualityPref.name
+            prefs[KEY_SHOW_MEDIA_INFO_BADGES] = snapshot.showMediaInfoBadges
             prefs[KEY_DEFAULT_COMMENT_SORT] = commentSortPref.name
             prefs[KEY_SHOW_AUTHOR_BADGE_IN_COMMENTS] = snapshot.showAuthorBadgeInComments
             prefs[KEY_OPEN_LINKS_EXTERNAL] = snapshot.openLinksInExternalBrowser
             prefs[KEY_SHOW_STATUS_DIVIDERS] = snapshot.showStatusDividers
             prefs[KEY_HIDE_HOT_TAB] = snapshot.hideHotTab
             prefs[KEY_HAPTICS_ENABLED] = snapshot.hapticsEnabled
+            prefs[KEY_PREDICTIVE_BACK] = snapshot.predictiveBackEnabled
             prefs[KEY_HOME_SWIPE_MODE] = homeSwipeMode.name
             prefs[KEY_DOUBLE_TAP_TOP_BAR_REFRESH] = snapshot.doubleTapTopBarRefresh
             prefs[KEY_AUTO_REFRESH_ON_LAUNCH] = snapshot.autoRefreshOnLaunch
@@ -830,12 +844,14 @@ class FolioPreferencesRepository(
         private val KEY_GALLERY_IMAGE_QUALITY = stringPreferencesKey("gallery_image_quality")
         private val KEY_SAVE_ORIGINAL_IMAGE = booleanPreferencesKey("save_original_image_by_default")
         private val KEY_VIDEO_QUALITY_PREF = stringPreferencesKey("video_quality_preference")
+        private val KEY_SHOW_MEDIA_INFO_BADGES = booleanPreferencesKey("show_media_info_badges")
         private val KEY_DEFAULT_COMMENT_SORT = stringPreferencesKey("default_comment_sort")
         private val KEY_SHOW_AUTHOR_BADGE_IN_COMMENTS = booleanPreferencesKey("show_author_badge_in_comments")
         private val KEY_OPEN_LINKS_EXTERNAL = booleanPreferencesKey("open_links_in_external_browser")
         private val KEY_SHOW_STATUS_DIVIDERS = booleanPreferencesKey("show_status_dividers")
         private val KEY_HIDE_HOT_TAB = booleanPreferencesKey("hide_hot_tab")
         private val KEY_HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
+        private val KEY_PREDICTIVE_BACK = booleanPreferencesKey("predictive_back_enabled")
         private val KEY_HOME_SWIPE_MODE = stringPreferencesKey("home_swipe_mode")
         private val KEY_DOUBLE_TAP_TOP_BAR_REFRESH = booleanPreferencesKey("double_tap_top_bar_refresh")
         private val KEY_AUTO_REFRESH_ON_LAUNCH = booleanPreferencesKey("auto_refresh_on_launch")

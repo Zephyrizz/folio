@@ -20,18 +20,10 @@ import android.util.Rational
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,8 +40,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,16 +74,22 @@ import com.folio.core.network.WeiboMediaItem
 import com.folio.core.network.WeiboMediaType
 import com.folio.core.network.WeiboStatus
 import com.folio.core.network.WeiboUser
+import com.folio.core.ui.DisplayModeCandidate
 import com.folio.core.ui.FolioAccentStyle
 import com.folio.core.ui.FolioDesign
-import com.folio.core.ui.FolioEaseOut
 import com.folio.core.ui.FolioMotion
+import com.folio.core.ui.FolioPageStyle
+import com.folio.core.ui.FolioPredictiveLayer
+import com.folio.core.ui.FolioPredictiveStack
 import com.folio.core.ui.FolioReadingStyle
 import com.folio.core.ui.FolioTheme
 import com.folio.core.ui.LocalMediaTransitionRegistry
+import com.folio.core.ui.LocalPageIsForeground
 import com.folio.core.ui.MediaTransitionRegistry
+import com.folio.core.ui.folioPageBackdrop
 import com.folio.core.ui.isDirectImageUrl
 import com.folio.core.ui.mediaTransitionKey
+import com.folio.core.ui.selectBestRefreshRateMode
 import com.folio.feature.auth.AuthGlobalDialogs
 import com.folio.feature.auth.WebLoginMode
 import com.folio.feature.auth.WeiboWebLoginScreen
@@ -206,6 +205,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        requestHighRefreshRate()
 
         appContainer = (application as FolioApplication).container
         handleIncomingIntent(intent)
@@ -558,6 +558,7 @@ class MainActivity : ComponentActivity() {
                 imageQualityTier = effectiveImageTier,
                 longPressLikeEnabled = prefs.longPressLikeEnabled,
                 showAuthorBadgeInComments = prefs.showAuthorBadgeInComments,
+                showMediaInfoBadges = prefs.showMediaInfoBadges,
             )
 
             FolioTheme(
@@ -567,6 +568,7 @@ class MainActivity : ComponentActivity() {
                 statusFontSizeSp = prefs.statusFontSizeSp,
                 readingStyle = readingStyle,
                 hapticsEnabled = prefs.hapticsEnabled,
+                predictiveBackEnabled = prefs.predictiveBackEnabled,
                 onShowHint = timelineViewModel::notifyMessage,
             ) {
                 val mediaTransitionRegistry = remember { MediaTransitionRegistry() }
@@ -593,26 +595,85 @@ class MainActivity : ComponentActivity() {
                             onDismiss = timelineViewModel::closeVideo,
                         )
                     } else {
-                        val hasOpaquePushLayer = overlayStack.any { it !is DiscoveryOverlayRoute.QrScanner } ||
-                            showSettings ||
-                            showGroupManager ||
-                            showDiagnosticsHub ||
-                            showM05Diagnostics ||
-                            showDraftBox ||
-                            timelineState.activeArticleUrl != null
-                        val homeParallax by animateFloatAsState(
-                            targetValue = if (hasOpaquePushLayer) 1f else 0f,
-                            animationSpec = tween(FolioMotion.DurationPage, easing = FolioEaseOut),
-                            label = "homeParallax",
-                        )
+                        val overlayRootDepthState = remember { mutableFloatStateOf(0f) }
+                        val overlayRootStyleState = remember { mutableStateOf(FolioPageStyle.PUSH) }
+                        val groupManagerDepthState = remember { mutableFloatStateOf(0f) }
+                        val settingsDepthState = remember { mutableFloatStateOf(0f) }
+                        val diagnosticsCoverDepthState = remember { mutableFloatStateOf(0f) }
+                        val m05CoverDepthState = remember { mutableFloatStateOf(0f) }
+                        val draftBoxDepthState = remember { mutableFloatStateOf(0f) }
+                        val composerDepthState = remember { mutableFloatStateOf(0f) }
+                        val articleDepthState = remember { mutableFloatStateOf(0f) }
+
+                        fun computeHomeBackdropStyle(): FolioPageStyle {
+                            val overlayStyle = overlayRootStyleState.value
+                            val overlayDepth = overlayRootDepthState.floatValue
+                            val maxPushDepth = maxOf(
+                                if (overlayStyle == FolioPageStyle.PUSH) overlayDepth else 0f,
+                                groupManagerDepthState.floatValue,
+                                settingsDepthState.floatValue,
+                                draftBoxDepthState.floatValue,
+                                articleDepthState.floatValue,
+                            )
+                            val maxModalDepth = maxOf(
+                                if (overlayStyle == FolioPageStyle.MODAL) overlayDepth else 0f,
+                                composerDepthState.floatValue,
+                            )
+                            return if (maxModalDepth > maxPushDepth && maxPushDepth < 0.01f) {
+                                FolioPageStyle.MODAL
+                            } else {
+                                FolioPageStyle.PUSH
+                            }
+                        }
+
+                        fun computeHomeBackdropDepth(): Float {
+                            val overlayStyle = overlayRootStyleState.value
+                            val overlayDepth = overlayRootDepthState.floatValue
+                            val maxPushDepth = maxOf(
+                                if (overlayStyle == FolioPageStyle.PUSH) overlayDepth else 0f,
+                                groupManagerDepthState.floatValue,
+                                settingsDepthState.floatValue,
+                                draftBoxDepthState.floatValue,
+                                articleDepthState.floatValue,
+                            )
+                            val maxModalDepth = maxOf(
+                                if (overlayStyle == FolioPageStyle.MODAL) overlayDepth else 0f,
+                                composerDepthState.floatValue,
+                            )
+                            return if (maxModalDepth > maxPushDepth && maxPushDepth < 0.01f) {
+                                maxModalDepth
+                            } else {
+                                maxPushDepth
+                            }
+                        }
+
+                        val isHomeRootForeground by remember {
+                            derivedStateOf {
+                                overlayStack.isEmpty() &&
+                                    overlayRootDepthState.floatValue < 0.005f &&
+                                    !showGroupManager &&
+                                    groupManagerDepthState.floatValue < 0.005f &&
+                                    !showSettings &&
+                                    settingsDepthState.floatValue < 0.005f &&
+                                    !showDiagnosticsHub &&
+                                    !showM05Diagnostics &&
+                                    !showDraftBox &&
+                                    draftBoxDepthState.floatValue < 0.005f &&
+                                    activeComposerSession == null &&
+                                    composerDepthState.floatValue < 0.005f &&
+                                    articleDepthState.floatValue < 0.005f
+                            }
+                        }
 
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer {
-                                    translationX = -size.width * 0.14f * homeParallax
-                                },
+                                .folioPageBackdrop(
+                                    styleProvider = ::computeHomeBackdropStyle,
+                                    coverDepthProvider = ::computeHomeBackdropDepth,
+                                ),
                         ) {
+                        CompositionLocalProvider(LocalPageIsForeground provides isHomeRootForeground) {
                         HomeScreen(
                             viewModel = timelineViewModel,
                             videoPipBridge = appContainer.videoPipBridge,
@@ -714,27 +775,28 @@ class MainActivity : ComponentActivity() {
                             },
                             renderFullscreenMediaOverlays = false,
                             onMoveTaskToBack = { moveTaskToBack(true) },
+                            onExitApp = { finish() },
                         )
                         }
+                        }
 
-                        AnimatedVisibility(
+                        FolioPredictiveLayer(
                             visible = showGroupManager,
-                            enter = FolioMotion.pushEnter(),
-                            exit = FolioMotion.popExit(),
-                        ) {
-                            BackHandler(
-                                enabled = overlayStack.isEmpty() &&
-                                    !showSettings &&
-                                    !showDiagnosticsHub &&
-                                    !showM05Diagnostics &&
-                                    !showDraftBox &&
-                                    !timelineState.showAccountManager &&
-                                    timelineState.webLoginMode == null &&
-                                    activeComposerSession == null,
-                            ) {
+                            style = FolioPageStyle.PUSH,
+                            backEnabled = overlayStack.isEmpty() &&
+                                !showSettings &&
+                                !showDiagnosticsHub &&
+                                !showM05Diagnostics &&
+                                !showDraftBox &&
+                                !timelineState.showAccountManager &&
+                                timelineState.webLoginMode == null &&
+                                activeComposerSession == null,
+                            onDismiss = {
                                 timelineViewModel.closeGroupMemberDetail()
                                 showGroupManager = false
-                            }
+                            },
+                            onCoverDepthChange = { groupManagerDepthState.floatValue = it },
+                        ) {
                             FollowGroupManagerScreen(
                                 viewModel = timelineViewModel,
                                 onBack = {
@@ -754,43 +816,30 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
-                        var prevOverlayDepth by remember { mutableIntStateOf(0) }
-                        val isOverlayPush = overlayStack.size >= prevOverlayDepth
-                        LaunchedEffect(overlayStack.size) {
-                            prevOverlayDepth = overlayStack.size
-                        }
-                        if (overlayStack.isNotEmpty()) {
-                            BackHandler(
-                                enabled = timelineState.activeVideoItem == null &&
-                                    timelineState.galleryItems.isEmpty() &&
-                                    timelineState.activeArticleUrl == null &&
-                                    activeComposerSession == null,
-                            ) {
-                                popOverlay()
-                            }
-                        }
-                        AnimatedContent(
-                            targetState = overlayStack,
-                            contentKey = { it.lastOrNull()?.id ?: -1L },
-                            transitionSpec = {
-                                val entering = targetState.lastOrNull()
-                                val exiting = initialState.lastOrNull()
-                                when {
-                                    initialState.isEmpty() && entering is DiscoveryOverlayRoute.QrScanner ->
-                                        FolioMotion.modalEnter() togetherWith ExitTransition.None
-                                    exiting is DiscoveryOverlayRoute.QrScanner && targetState.isEmpty() ->
-                                        EnterTransition.None togetherWith FolioMotion.modalExit()
-                                    initialState.isEmpty() && entering != null ->
-                                        FolioMotion.pushEnter() togetherWith ExitTransition.None
-                                    exiting != null && targetState.isEmpty() ->
-                                        EnterTransition.None togetherWith FolioMotion.popExit()
-                                    else ->
-                                        FolioMotion.pushPopContentTransform(isOverlayPush)
+                        FolioPredictiveStack(
+                            items = overlayStack,
+                            itemKey = { it.id },
+                            styleOf = { route ->
+                                if (route is DiscoveryOverlayRoute.QrScanner) {
+                                    FolioPageStyle.MODAL
+                                } else {
+                                    FolioPageStyle.PUSH
                                 }
                             },
-                            label = "overlayStackTransition",
-                        ) { stack ->
-                            val route = stack.lastOrNull() ?: return@AnimatedContent
+                            backEnabled = !showSettings &&
+                                !showDiagnosticsHub &&
+                                !showM05Diagnostics &&
+                                !showDraftBox &&
+                                timelineState.activeVideoItem == null &&
+                                timelineState.galleryItems.isEmpty() &&
+                                timelineState.activeArticleUrl == null &&
+                                activeComposerSession == null,
+                            onPop = ::popOverlay,
+                            onRootCoverChange = { depth, style ->
+                                overlayRootDepthState.floatValue = depth
+                                overlayRootStyleState.value = style
+                            },
+                        ) { route ->
                             Surface(
                                 modifier = Modifier.fillMaxSize(),
                                 color = FolioDesign.tokens.canvas,
@@ -1152,6 +1201,8 @@ class MainActivity : ComponentActivity() {
                                         StatusDetailScreen(
                                             controller = controller,
                                             currentAccountUid = timelineState.activeAccount?.uid,
+                                            currentAccountAvatarUrl = timelineState.activeAccount?.avatarUrl,
+                                            currentAccountName = timelineState.activeAccount?.screenName,
                                             showFastRepost = prefs.showFastRepost,
                                             detailSwipeTabsEnabled = prefs.detailSwipeTabsEnabled,
                                             isEmbeddedPane = false,
@@ -1313,10 +1364,17 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        AnimatedVisibility(
+                        FolioPredictiveLayer(
                             visible = showSettings,
-                            enter = FolioMotion.pushEnter(),
-                            exit = FolioMotion.popExit(),
+                            style = FolioPageStyle.PUSH,
+                            backEnabled = !showDiagnosticsHub &&
+                                !showM05Diagnostics &&
+                                !timelineState.showAccountManager &&
+                                !timelineState.showBlacklistSheet &&
+                                timelineState.webLoginMode == null &&
+                                pendingBackupImportText == null,
+                            onDismiss = { showSettings = false },
+                            onCoverDepthChange = { settingsDepthState.floatValue = it },
                         ) {
                             val notificationGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 ContextCompat.checkSelfPermission(
@@ -1326,16 +1384,14 @@ class MainActivity : ComponentActivity() {
                             } else {
                                 true
                             }
-                            BackHandler(
-                                enabled = !showDiagnosticsHub &&
-                                    !showM05Diagnostics &&
-                                    !timelineState.showAccountManager &&
-                                    !timelineState.showBlacklistSheet &&
-                                    timelineState.webLoginMode == null &&
-                                    pendingBackupImportText == null,
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .folioPageBackdrop(
+                                        style = FolioPageStyle.PUSH,
+                                        coverDepthProvider = { diagnosticsCoverDepthState.floatValue },
+                                    ),
                             ) {
-                                showSettings = false
-                            }
                             SettingsScreen(
                                 preferences = prefs,
                                 accountCount = timelineState.accounts.size,
@@ -1383,6 +1439,9 @@ class MainActivity : ComponentActivity() {
                                 onVideoQualityPrefChange = { pref ->
                                     scope.launch { appContainer.preferencesRepository.setVideoQualityPreference(pref) }
                                 },
+                                onShowMediaInfoBadgesChange = { enabled ->
+                                    scope.launch { appContainer.preferencesRepository.setShowMediaInfoBadges(enabled) }
+                                },
                                 onDefaultCommentSortChange = { pref ->
                                     scope.launch { appContainer.preferencesRepository.setDefaultCommentSort(pref) }
                                 },
@@ -1400,6 +1459,9 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onHapticsEnabledChange = { enabled ->
                                     scope.launch { appContainer.preferencesRepository.setHapticsEnabled(enabled) }
+                                },
+                                onPredictiveBackChange = { enabled ->
+                                    scope.launch { appContainer.preferencesRepository.setPredictiveBackEnabled(enabled) }
                                 },
                                 onHomeSwipeModeChange = { mode ->
                                     scope.launch { appContainer.preferencesRepository.setHomeSwipeMode(mode) }
@@ -1564,6 +1626,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                             )
+                            }
                         }
 
                         pendingBackupImportText?.let { rawBackup ->
@@ -1604,12 +1667,21 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
-                        AnimatedVisibility(
+                        FolioPredictiveLayer(
                             visible = showDiagnosticsHub,
-                            enter = FolioMotion.pushEnter(),
-                            exit = FolioMotion.popExit(),
+                            style = FolioPageStyle.PUSH,
+                            backEnabled = !showM05Diagnostics,
+                            onDismiss = { showDiagnosticsHub = false },
+                            onCoverDepthChange = { diagnosticsCoverDepthState.floatValue = it },
                         ) {
-                            BackHandler(enabled = !showM05Diagnostics) { showDiagnosticsHub = false }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .folioPageBackdrop(
+                                        style = FolioPageStyle.PUSH,
+                                        coverDepthProvider = { m05CoverDepthState.floatValue },
+                                    ),
+                            ) {
                             DiagnosticsHubScreen(
                                 videoLogEventCount = VideoAudioDiagnostics.eventCount(),
                                 onBack = { showDiagnosticsHub = false },
@@ -1644,24 +1716,32 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                             )
+                            }
                         }
 
-                        AnimatedVisibility(
+                        FolioPredictiveLayer(
                             visible = showM05Diagnostics,
-                            enter = FolioMotion.pushEnter(),
-                            exit = FolioMotion.popExit(),
+                            style = FolioPageStyle.PUSH,
+                            onDismiss = { showM05Diagnostics = false },
+                            onCoverDepthChange = { m05CoverDepthState.floatValue = it },
                         ) {
-                            BackHandler { showM05Diagnostics = false }
                             M05ProbeScreen(onBack = { showM05Diagnostics = false })
                         }
 
-                        AnimatedVisibility(
+                        FolioPredictiveLayer(
                             visible = showDraftBox,
-                            enter = FolioMotion.pushEnter(),
-                            exit = FolioMotion.popExit(),
+                            style = FolioPageStyle.PUSH,
+                            backEnabled = activeComposerSession == null,
+                            onDismiss = { showDraftBox = false },
+                            onCoverDepthChange = { draftBoxDepthState.floatValue = it },
                         ) {
                             Surface(
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .folioPageBackdrop(
+                                        style = FolioPageStyle.MODAL,
+                                        coverDepthProvider = { composerDepthState.floatValue },
+                                    ),
                                 color = FolioDesign.tokens.canvas,
                             ) {
                                 DraftBoxScreen(
@@ -1683,10 +1763,14 @@ class MainActivity : ComponentActivity() {
                         if (activeComposerSession != null) {
                             retainedComposerSession = activeComposerSession
                         }
-                        AnimatedVisibility(
+                        FolioPredictiveLayer(
                             visible = activeComposerSession != null,
-                            enter = FolioMotion.modalEnter(),
-                            exit = FolioMotion.modalExit(),
+                            style = FolioPageStyle.MODAL,
+                            backEnabled = timelineState.activeArticleUrl == null &&
+                                timelineState.galleryItems.isEmpty() &&
+                                timelineState.activeVideoItem == null,
+                            onDismiss = { activeComposerSession = null },
+                            onCoverDepthChange = { composerDepthState.floatValue = it },
                         ) {
                             retainedComposerSession?.let { session ->
                                 val composerVm: ComposerViewModel = viewModel(
@@ -1725,10 +1809,13 @@ class MainActivity : ComponentActivity() {
                             retainedArticleUrl = timelineState.activeArticleUrl
                             retainedArticleTitle = timelineState.activeArticleTitle
                         }
-                        AnimatedVisibility(
+                        FolioPredictiveLayer(
                             visible = timelineState.activeArticleUrl != null,
-                            enter = FolioMotion.pushEnter(),
-                            exit = FolioMotion.popExit(),
+                            style = FolioPageStyle.PUSH,
+                            backEnabled = timelineState.galleryItems.isEmpty() &&
+                                timelineState.activeVideoItem == null,
+                            onDismiss = timelineViewModel::closeArticle,
+                            onCoverDepthChange = { articleDepthState.floatValue = it },
                         ) {
                             retainedArticleUrl?.let { url ->
                                 LongArticleReaderScreen(
@@ -1970,6 +2057,42 @@ class MainActivity : ComponentActivity() {
                 initialText = sharedText,
                 initialMedia = copiedMedia,
             )
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        requestHighRefreshRate()
+    }
+
+    private fun requestHighRefreshRate() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val activeDisplay = display ?: return
+        val currentMode = activeDisplay.mode ?: return
+        val bestMode = selectBestRefreshRateMode(
+            modes = activeDisplay.supportedModes.map { mode ->
+                DisplayModeCandidate(
+                    modeId = mode.modeId,
+                    physicalWidth = mode.physicalWidth,
+                    physicalHeight = mode.physicalHeight,
+                    refreshRate = mode.refreshRate,
+                )
+            },
+            currentWidth = currentMode.physicalWidth,
+            currentHeight = currentMode.physicalHeight,
+        ) ?: return
+        val attrs = window.attributes
+        var changed = false
+        if (attrs.preferredRefreshRate != bestMode.refreshRate) {
+            attrs.preferredRefreshRate = bestMode.refreshRate
+            changed = true
+        }
+        if (attrs.preferredDisplayModeId != bestMode.modeId) {
+            attrs.preferredDisplayModeId = bestMode.modeId
+            changed = true
+        }
+        if (changed) {
+            window.attributes = attrs
         }
     }
 

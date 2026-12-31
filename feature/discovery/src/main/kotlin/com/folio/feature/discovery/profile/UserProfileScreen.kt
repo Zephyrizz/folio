@@ -4,7 +4,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -60,7 +64,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.folio.core.ui.FolioModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -70,7 +74,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
-import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
@@ -92,6 +95,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -113,14 +117,18 @@ import com.folio.core.network.WeiboUser
 import com.folio.core.network.WeiboUserProfile
 import com.folio.core.ui.PageLoadState
 import com.folio.core.ui.FolioDesign
+import com.folio.core.ui.FolioMotion
 import com.folio.core.ui.FolioHairlineDivider
 import com.folio.core.ui.FolioStateContainer
 import com.folio.core.ui.FolioTactilePillButton
 import com.folio.core.ui.LocalMediaTransitionRegistry
+import com.folio.core.ui.LocalPageIsForeground
 import com.folio.core.ui.WeiboStatusCard
+import com.folio.core.ui.collectStateHoldingRouteMotion
 import com.folio.core.ui.folioHorizontalTabSwipe
 import com.folio.core.ui.folioMediaTransitionAnchor
 import com.folio.core.ui.mediaTransitionKey
+import com.folio.core.ui.rememberDirectionalTabSettle
 import com.folio.core.ui.rememberFolioHaptics
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -141,7 +149,12 @@ fun UserProfileScreen(
     onOpenSearch: (String) -> Unit,
     onOpenLink: (String) -> Unit,
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val state by collectStateHoldingRouteMotion(viewModel.uiState) { held, incoming ->
+        held.selectedTab != incoming.selectedTab ||
+            held.statusFilter != incoming.statusFilter ||
+            held.inProfileSearchActive != incoming.inProfileSearchActive ||
+            held.inProfileSearchQuery != incoming.inProfileSearchQuery
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -155,7 +168,7 @@ fun UserProfileScreen(
         }
     }
 
-    BackHandler(enabled = state.inProfileSearchActive) {
+    BackHandler(enabled = LocalPageIsForeground.current && state.inProfileSearchActive) {
         viewModel.toggleInProfileSearch(false)
     }
 
@@ -258,6 +271,12 @@ fun UserProfileScreen(
         ) {
             val profileTabs = ProfileFeedTab.entries
             val currentProfileTabIndex = state.selectedTab.ordinal
+            val (profileTabOffsetDp, profileTabAlpha) = rememberDirectionalTabSettle(currentProfileTabIndex)
+            val profileTabDensity = LocalDensity.current
+            val profileTabBodyModifier = Modifier.graphicsLayer {
+                translationX = with(profileTabDensity) { profileTabOffsetDp.dp.toPx() }
+                alpha = profileTabAlpha
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -368,16 +387,18 @@ fun UserProfileScreen(
                 when (state.selectedTab) {
                     ProfileFeedTab.ABOUT -> {
                         item(key = "profile_about") {
-                            ProfileAboutSection(
-                                profile = profile,
-                                isSelf = state.isSelf,
-                                isLoading = state.profileLoading,
-                                onEditSelf = { viewModel.setEditProfileDialogVisible(true) },
-                                onCopyText = { label, value ->
-                                    copyToClipboard(context, label, value)
-                                    scope.launch { snackbarHostState.showSnackbar("已复制$label") }
-                                },
-                            )
+                            Box(modifier = profileTabBodyModifier) {
+                                ProfileAboutSection(
+                                    profile = profile,
+                                    isSelf = state.isSelf,
+                                    isLoading = state.profileLoading,
+                                    onEditSelf = { viewModel.setEditProfileDialogVisible(true) },
+                                    onCopyText = { label, value ->
+                                        copyToClipboard(context, label, value)
+                                        scope.launch { snackbarHostState.showSnackbar("已复制$label") }
+                                    },
+                                )
+                            }
                         }
                     }
 
@@ -466,7 +487,7 @@ fun UserProfileScreen(
                             }
                         } else {
                             items(state.statuses, key = { "STATUSES_${it.mid}" }) { status ->
-                                Box(modifier = Modifier.padding(horizontal = 12.dp)) {
+                                Box(modifier = profileTabBodyModifier.padding(horizontal = 12.dp)) {
                                     WeiboStatusCard(
                                         status = status,
                                         showFastRepost = showFastRepost,
@@ -543,7 +564,7 @@ fun UserProfileScreen(
                                     val tokens = FolioDesign.tokens
                                     val rowItems = rows[rowIndex]
                                     Row(
-                                        modifier = Modifier
+                                        modifier = profileTabBodyModifier
                                             .fillMaxWidth()
                                             .padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -630,7 +651,7 @@ fun UserProfileScreen(
                             }
                         } else {
                             items(state.featuredStatuses, key = { "FEATURED_${it.mid}" }) { status ->
-                                Box(modifier = Modifier.padding(horizontal = 12.dp)) {
+                                Box(modifier = profileTabBodyModifier.padding(horizontal = 12.dp)) {
                                     WeiboStatusCard(
                                         status = status,
                                         showFastRepost = showFastRepost,
@@ -673,7 +694,7 @@ fun UserProfileScreen(
                             }
                         } else {
                             items(state.videoStatuses, key = { "VIDEO_${it.mid}" }) { status ->
-                                Box(modifier = Modifier.padding(horizontal = 12.dp)) {
+                                Box(modifier = profileTabBodyModifier.padding(horizontal = 12.dp)) {
                                     WeiboStatusCard(
                                         status = status,
                                         showFastRepost = showFastRepost,
@@ -1325,8 +1346,23 @@ private fun ProfileTabStrip(
             containerColor = tokens.canvas,
             indicator = { tabPositions ->
                 if (selectedTab.ordinal in tabPositions.indices) {
+                    val current = tabPositions[selectedTab.ordinal]
+                    val indicatorOffset by animateDpAsState(
+                        targetValue = current.left,
+                        animationSpec = FolioMotion.pagerDpSpring(),
+                        label = "profileTabIndicatorOffset",
+                    )
+                    val indicatorWidth by animateDpAsState(
+                        targetValue = current.width,
+                        animationSpec = FolioMotion.pagerDpSpring(),
+                        label = "profileTabIndicatorWidth",
+                    )
                     TabRowDefaults.SecondaryIndicator(
-                        modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTab.ordinal]),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wrapContentSize(Alignment.BottomStart)
+                            .offset(x = indicatorOffset)
+                            .width(indicatorWidth),
                         height = 2.dp,
                         color = tokens.inkPrimary,
                     )
@@ -1341,6 +1377,11 @@ private fun ProfileTabStrip(
         ) {
             ProfileFeedTab.entries.forEach { tab ->
                 val isSelected = selectedTab == tab
+                val labelColor by animateColorAsState(
+                    targetValue = if (isSelected) tokens.inkPrimary else tokens.inkSecondary,
+                    animationSpec = FolioMotion.colorSpec(),
+                    label = "profileTabLabelColor",
+                )
                 val countLabel = if (statusesCount >= 10_000) {
                     "%.1f万".format(statusesCount / 10000.0)
                 } else {
@@ -1368,7 +1409,7 @@ private fun ProfileTabStrip(
                             overflow = TextOverflow.Ellipsis,
                             fontSize = 12.5.sp,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (isSelected) tokens.inkPrimary else tokens.inkSecondary,
+                            color = labelColor,
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontSize = 12.5.sp,
                                 fontFeatureSettings = "tnum",
@@ -1671,7 +1712,7 @@ private fun FollowListSheet(
     onRemoveFollower: (WeiboUserProfile) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    FolioModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

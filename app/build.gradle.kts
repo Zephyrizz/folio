@@ -49,8 +49,8 @@ android {
         applicationId = "com.folio.android"
         minSdk = 28
         targetSdk = 36
-        versionCode = 20
-        versionName = "0.8.2"
+        versionCode = 21
+        versionName = "0.8.3"
     }
 
     signingConfigs {
@@ -92,6 +92,12 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+    }
+
+    composeCompiler {
+        stabilityConfigurationFiles.add(
+            rootProject.layout.projectDirectory.file("compose_stability.conf"),
+        )
     }
 
     packaging {

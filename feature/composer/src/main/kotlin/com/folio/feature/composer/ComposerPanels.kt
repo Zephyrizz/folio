@@ -50,7 +50,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.folio.core.ui.FolioModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -177,7 +177,7 @@ fun ComposerMoreOptionsSheet(
 ) {
     val tokens = FolioDesign.tokens
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    FolioModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = tokens.canvas,
@@ -268,7 +268,7 @@ fun MentionFriendsSheet(
         listOf('↑') + ('A'..'Z').toList() + listOf('#')
     }
 
-    ModalBottomSheet(
+    FolioModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = tokens.canvas,
@@ -500,7 +500,7 @@ fun TopicPickerSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val cleanQuery = query.trim().trim('#')
 
-    ModalBottomSheet(
+    FolioModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = tokens.canvas,
@@ -730,7 +730,7 @@ fun VisibilityPickerSheet(
     val tokens = FolioDesign.tokens
     val haptics = rememberFolioHaptics()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    FolioModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = tokens.canvas,

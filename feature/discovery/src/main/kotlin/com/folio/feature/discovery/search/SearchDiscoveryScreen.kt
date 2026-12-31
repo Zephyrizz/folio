@@ -1,8 +1,5 @@
 package com.folio.feature.discovery.search
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -55,9 +53,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -84,10 +84,13 @@ import com.folio.core.ui.FolioDesign
 import com.folio.core.ui.FolioEaseOut
 import com.folio.core.ui.FolioHairlineDivider
 import com.folio.core.ui.FolioMotion
+import com.folio.core.ui.FolioPageStyle
+import com.folio.core.ui.FolioPredictiveLayer
 import com.folio.core.ui.FolioStateContainer
 import com.folio.core.ui.FolioTactilePillButton
 import com.folio.core.ui.WeiboStatusCard
 import com.folio.core.ui.folioHorizontalTabSwipe
+import com.folio.core.ui.folioPageBackdrop
 import com.folio.core.ui.folioRaisedSurface
 import com.folio.core.ui.rememberFolioHaptics
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -113,7 +116,20 @@ fun SearchDiscoveryScreen(
     val haptics = rememberFolioHaptics()
     val focusManager = LocalFocusManager.current
     val snackbarHostState = remember { SnackbarHostState() }
-    val listState = rememberLazyListState()
+    var resultsCoverDepth by remember { mutableFloatStateOf(0f) }
+    var retainedResultsState by remember { mutableStateOf(state) }
+    if (state.hasSubmitted) {
+        retainedResultsState = state
+    }
+    val resultsSessionId = if (state.hasSubmitted) state.searchSessionId else retainedResultsState.searchSessionId
+    val statusListState = rememberSaveable(resultsSessionId, saver = LazyListState.Saver) { LazyListState() }
+    val userListState = rememberSaveable(resultsSessionId, saver = LazyListState.Saver) { LazyListState() }
+    val topicListState = rememberSaveable(resultsSessionId, saver = LazyListState.Saver) { LazyListState() }
+    val activeListState = when (state.selectedTab) {
+        SearchTabType.STATUS -> statusListState
+        SearchTabType.USER -> userListState
+        SearchTabType.TOPIC -> topicListState
+    }
     val channelRowState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var showHotCategoryEditor by remember { mutableStateOf(false) }
@@ -136,33 +152,30 @@ fun SearchDiscoveryScreen(
         }
     }
 
-    BackHandler(enabled = canReturnToLanding) {
-        focusManager.clearFocus()
-        viewModel.returnToLanding()
-    }
-
     LaunchedEffect(Unit) {
         viewModel.toast.collect { snackbarHostState.showSnackbar(it) }
     }
 
-    LaunchedEffect(listState, state.selectedTab, state.statusResults.size, state.userResults.size) {
+    LaunchedEffect(activeListState, state.selectedTab, state.searchSessionId, state.statusResults.size, state.userResults.size) {
         snapshotFlow {
-            val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            val total = listState.layoutInfo.totalItemsCount
+            val last = activeListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val total = activeListState.layoutInfo.totalItemsCount
             total > 0 && last >= total - 3
-        }.collect { nearBottom ->
-            if (nearBottom && state.hasSubmitted) {
-                viewModel.loadMoreCurrentTab()
-            }
         }
+            .distinctUntilChanged()
+            .collect { nearBottom ->
+                if (nearBottom && state.hasSubmitted) {
+                    viewModel.loadMoreCurrentTab()
+                }
+            }
     }
 
     fun submitQuery(custom: String? = null) {
         focusManager.clearFocus()
         if (custom != null) {
-            viewModel.executeSearch(custom)
+            viewModel.executeSearch(custom, resetSession = true)
         } else {
-            viewModel.executeSearch()
+            viewModel.executeSearch(resetSession = true)
         }
     }
 
@@ -282,26 +295,19 @@ fun SearchDiscoveryScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { innerPadding ->
         val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(tokens.canvas)
                 .padding(innerPadding),
         ) {
-            AnimatedContent(
-                targetState = state.hasSubmitted,
-                transitionSpec = { FolioMotion.pushPopContentTransform(isPush = targetState) },
-                label = "searchLandingResultsTransition",
+            // Landing Layer (Hot Search & History) with live parallax backdrop
+            LazyColumn(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) { submitted ->
-            if (!submitted) {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(tokens.canvas)
-                        .folioHorizontalTabSwipe(
+                    .fillMaxSize()
+                    .folioPageBackdrop(style = FolioPageStyle.PUSH, coverDepth = resultsCoverDepth)
+                    .background(tokens.canvas)
+                    .folioHorizontalTabSwipe(
                             enabled = state.showHotSearch && visibleHotCategories.size > 1,
                             canSwipePrev = selectedHotIndex > 0,
                             canSwipeNext = selectedHotIndex < visibleHotCategories.lastIndex,
@@ -606,10 +612,27 @@ fun SearchDiscoveryScreen(
                         }
                     }
                 }
-            } else {
+
+            // Results Layer with unified Push/Pop + real-time predictive back to landing
+            FolioPredictiveLayer(
+                visible = state.hasSubmitted,
+                style = FolioPageStyle.PUSH,
+                backEnabled = canReturnToLanding,
+                onDismiss = {
+                    focusManager.clearFocus()
+                    viewModel.returnToLanding()
+                },
+                onCoverDepthChange = { resultsCoverDepth = it },
+            ) {
+                val resultsState = if (state.hasSubmitted) state else retainedResultsState
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(tokens.canvas),
+                ) {
                 val searchTabs = SearchTabType.entries
                 val searchPagerState = rememberPagerState(
-                    initialPage = state.selectedTab.ordinal,
+                    initialPage = resultsState.selectedTab.ordinal,
                     pageCount = { searchTabs.size },
                 )
                 LaunchedEffect(searchPagerState) {
@@ -618,17 +641,17 @@ fun SearchDiscoveryScreen(
                         .drop(1)
                         .collect { page ->
                             val targetTab = searchTabs[page]
-                            if (state.selectedTab != targetTab) {
+                            if (state.hasSubmitted && state.selectedTab != targetTab) {
                                 haptics.tick()
                                 viewModel.selectTab(targetTab)
                             }
                         }
                 }
-                LaunchedEffect(state.selectedTab) {
-                    if (searchPagerState.currentPage != state.selectedTab.ordinal && !searchPagerState.isScrollInProgress) {
+                LaunchedEffect(resultsState.selectedTab, state.hasSubmitted) {
+                    if (state.hasSubmitted && searchPagerState.currentPage != resultsState.selectedTab.ordinal && !searchPagerState.isScrollInProgress) {
                         searchPagerState.animateScrollToPage(
-                            page = state.selectedTab.ordinal,
-                            animationSpec = tween(FolioMotion.DurationPage, easing = FolioEaseOut),
+                            page = resultsState.selectedTab.ordinal,
+                            animationSpec = FolioMotion.pagerSpring(),
                         )
                     }
                 }
@@ -642,17 +665,17 @@ fun SearchDiscoveryScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         searchTabs.forEach { tab ->
-                            val selected = state.selectedTab == tab
+                            val selected = resultsState.selectedTab == tab
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clickable {
-                                        if (state.selectedTab != tab) haptics.tick()
+                                        if (resultsState.selectedTab != tab) haptics.tick()
                                         viewModel.selectTab(tab)
                                         scope.launch {
                                             searchPagerState.animateScrollToPage(
                                                 page = tab.ordinal,
-                                                animationSpec = tween(FolioMotion.DurationPage, easing = FolioEaseOut),
+                                                animationSpec = FolioMotion.pagerSpring(),
                                             )
                                         }
                                     }
@@ -681,14 +704,14 @@ fun SearchDiscoveryScreen(
                 }
 
                 when {
-                    state.isLoading -> Box(
+                    resultsState.isLoading -> Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center,
                     ) {
                         CircularProgressIndicator(color = tokens.inkPrimary, strokeWidth = 2.dp)
                     }
 
-                    !state.errorMessage.isNullOrBlank() -> Box(
+                    !resultsState.errorMessage.isNullOrBlank() -> Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -698,7 +721,7 @@ fun SearchDiscoveryScreen(
                             modifier = Modifier.padding(24.dp),
                         ) {
                             Text(
-                                text = state.errorMessage!!,
+                                text = resultsState.errorMessage!!,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = tokens.inkSecondary,
                             )
@@ -717,9 +740,9 @@ fun SearchDiscoveryScreen(
                     ) { pageIndex ->
                         val tabForPage = searchTabs[pageIndex]
                         val isEmpty = when (tabForPage) {
-                            SearchTabType.STATUS -> state.statusResults.isEmpty()
-                            SearchTabType.USER -> state.userResults.isEmpty()
-                            SearchTabType.TOPIC -> state.topicResults.isEmpty()
+                            SearchTabType.STATUS -> resultsState.statusResults.isEmpty()
+                            SearchTabType.USER -> resultsState.userResults.isEmpty()
+                            SearchTabType.TOPIC -> resultsState.topicResults.isEmpty()
                         }
                         if (isEmpty) {
                             FolioStateContainer(
@@ -729,7 +752,11 @@ fun SearchDiscoveryScreen(
                             ) {}
                         } else {
                             LazyColumn(
-                                state = if (tabForPage == state.selectedTab) listState else rememberLazyListState(),
+                                state = when (tabForPage) {
+                                    SearchTabType.STATUS -> statusListState
+                                    SearchTabType.USER -> userListState
+                                    SearchTabType.TOPIC -> topicListState
+                                },
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .background(tokens.canvas),
@@ -738,7 +765,7 @@ fun SearchDiscoveryScreen(
                                 when (tabForPage) {
                                     SearchTabType.STATUS -> {
                                         itemsIndexed(
-                                            items = state.statusResults,
+                                            items = resultsState.statusResults,
                                             key = { _, it -> it.mid },
                                         ) { _, status ->
                                             WeiboStatusCard(
@@ -761,12 +788,12 @@ fun SearchDiscoveryScreen(
                                     }
                                     SearchTabType.USER -> {
                                         itemsIndexed(
-                                            items = state.userResults,
+                                            items = resultsState.userResults,
                                             key = { _, it -> it.user.uid },
                                         ) { idx, userProfile ->
                                             SearchUserRow(
                                                 profile = userProfile,
-                                                showDivider = idx < state.userResults.lastIndex,
+                                                showDivider = idx < resultsState.userResults.lastIndex,
                                                 onClick = {
                                                     onOpenUserProfile(
                                                         userProfile.user.uid,
@@ -783,12 +810,12 @@ fun SearchDiscoveryScreen(
                                     }
                                     SearchTabType.TOPIC -> {
                                         itemsIndexed(
-                                            items = state.topicResults,
+                                            items = resultsState.topicResults,
                                             key = { idx, it -> "${idx}_${it.containerId}_${it.title}" },
                                         ) { idx, topic ->
                                             SearchTopicRow(
                                                 topic = topic,
-                                                showDivider = idx < state.topicResults.lastIndex,
+                                                showDivider = idx < resultsState.topicResults.lastIndex,
                                                 onClick = {
                                                     if (topic.isSuperTopic && topic.containerId.startsWith("100808")) {
                                                         onOpenSuperTopic(topic.containerId, topic.title)
@@ -805,7 +832,7 @@ fun SearchDiscoveryScreen(
                         }
                     }
                 }
-            }
+                }
             }
         }
     }

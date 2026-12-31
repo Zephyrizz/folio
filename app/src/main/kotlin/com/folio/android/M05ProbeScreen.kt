@@ -7,6 +7,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import com.folio.core.ui.FolioMotion
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -276,7 +277,11 @@ fun M05ProbeScreen(
                             Text(if (showWriteOps) "收起安全写操作验证 ▲" else "展开安全写操作验证（点赞/收藏/仅自己可见发博） ▼")
                         }
 
-                        AnimatedVisibility(visible = showWriteOps) {
+                        AnimatedVisibility(
+                visible = showWriteOps,
+                enter = FolioMotion.panelEnter(),
+                exit = FolioMotion.panelExit(),
+            ) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedTextField(
                                     value = state.testPostContent,

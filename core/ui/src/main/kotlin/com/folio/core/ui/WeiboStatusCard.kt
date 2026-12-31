@@ -1,6 +1,8 @@
 package com.folio.core.ui
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -41,7 +43,7 @@ import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.folio.core.ui.FolioModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -58,18 +60,66 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.BitmapImage
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.size.Precision
 import com.folio.core.network.WeiboMediaItem
 import com.folio.core.network.WeiboMediaType
 import com.folio.core.network.WeiboStatus
 import com.folio.core.network.WeiboTimeFormatter
 import com.folio.core.network.WeiboUser
+
+/**
+ * Builds a remembered Coil 3 [ImageRequest] bounded to target pixel dimensions with
+ * [Precision.INEXACT] so avatars and feed thumbnails never decode full-resolution bitmaps
+ * and reuse nearby memory-cache entries across feed/detail screens.
+ */
+@Composable
+fun rememberDownsampledImageRequest(
+    url: String,
+    widthPx: Int,
+    heightPx: Int = widthPx,
+): ImageRequest {
+    val context = LocalContext.current
+    val safeW = widthPx.coerceAtLeast(32)
+    val safeH = heightPx.coerceAtLeast(32)
+    return remember(context, url, safeW, safeH) {
+        ImageRequest.Builder(context)
+            .data(url)
+            .size(safeW, safeH)
+            .precision(Precision.INEXACT)
+            .build()
+    }
+}
+
+private val CardWellShape = RoundedCornerShape(14.dp)
+
+/**
+ * Coarse 5-bucket LazyColumn contentType for high composition reuse across feed cards.
+ */
+fun statusCardContentType(status: WeiboStatus): String {
+    val rt = status.retweetedStatus
+    return when {
+        rt != null -> if (rt.mediaItems.isNotEmpty() || status.mediaItems.isNotEmpty()) {
+            "retweet_media"
+        } else {
+            "retweet_text"
+        }
+        status.mediaItems.isEmpty() -> "text"
+        status.mediaItems.size == 1 && maxOf(status.totalPicCount, status.mediaItems.size) <= 9 -> "single_media"
+        else -> "grid_media"
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,7 +135,7 @@ fun WeiboStatusCard(
     onRetweetClick: (WeiboStatus) -> Unit = {},
     onLikeClick: (WeiboStatus) -> Unit = {},
     onFavoriteClick: (WeiboStatus) -> Unit = {},
-    onFastRepostClick: (WeiboStatus) -> Unit = {},
+    onFastRepostClick: ((WeiboStatus) -> Unit)? = null,
     onRepostClick: ((WeiboStatus) -> Unit)? = null,
     onCommentClick: ((WeiboStatus) -> Unit)? = null,
     onBlockUser: (WeiboStatus) -> Unit = {},
@@ -102,10 +152,13 @@ fun WeiboStatusCard(
     val haptics = rememberFolioHaptics()
     val reading = FolioDesign.readingStyle
     val onShowHint = LocalOnShowToast.current
-    val bodyTextStyle = MaterialTheme.typography.bodyLarge.copy(
-        fontSize = reading.statusFontSizeSp.sp,
-        lineHeight = (reading.statusFontSizeSp * reading.lineHeightMultiplier).sp,
-    )
+    val baseBodyStyle = MaterialTheme.typography.bodyLarge
+    val bodyTextStyle = remember(baseBodyStyle, reading.statusFontSizeSp, reading.lineHeightMultiplier) {
+        baseBodyStyle.copy(
+            fontSize = reading.statusFontSizeSp.sp,
+            lineHeight = (reading.statusFontSizeSp * reading.lineHeightMultiplier).sp,
+        )
+    }
     var menuSheetOpen by remember { mutableStateOf(false) }
 
     val displayCreatedAt = remember(status.createdAtEpochMs, status.createdAt, reading.exactTimeFormat) {
@@ -294,7 +347,7 @@ fun WeiboStatusCard(
                         .fillMaxWidth()
                         .padding(bottom = 10.dp)
                         .folioRecessedWell(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = CardWellShape,
                         )
                         .clickable { onArticleClick(status) }
                         .padding(horizontal = 14.dp, vertical = 11.dp),
@@ -357,24 +410,22 @@ fun WeiboStatusCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(11.dp),
                 ) {
-                    if (showFastRepost) {
-                        ActionCounter(
-                            icon = Icons.Rounded.Bolt,
-                            count = 0,
-                            fallbackLabel = "快转",
-                            highlighted = false,
+                    if (showFastRepost && onFastRepostClick != null) {
+                        XFastRepostActionCounter(
+                            reposted = status.reposted,
+                            itemKey = status.mid,
                             onClick = {
                                 haptics.confirm()
                                 onFastRepostClick(status)
                             },
                         )
                     }
-                    ActionCounter(
-                        icon = Icons.Outlined.Repeat,
+                    XRepostActionCounter(
+                        reposted = status.reposted,
                         count = status.repostsCount,
-                        fallbackLabel = "转发",
-                        highlighted = false,
-                        onClick = { (onRepostClick ?: onCardClick)(status) },
+                        itemKey = status.mid,
+                        onEditRepost = { (onRepostClick ?: onCardClick)(status) },
+                        formatter = ::formatCompactCount,
                     )
                     ActionCounter(
                         icon = Icons.Outlined.ChatBubbleOutline,
@@ -383,11 +434,11 @@ fun WeiboStatusCard(
                         highlighted = false,
                         onClick = { (onCommentClick ?: onCardClick)(status) },
                     )
-                    ActionCounter(
-                        icon = if (status.liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
+                    XLikeActionCounter(
+                        liked = status.liked,
                         count = status.attitudesCount,
-                        fallbackLabel = "赞",
-                        highlighted = status.liked,
+                        itemKey = status.mid,
+                        formatter = ::formatCompactCount,
                         onClick = {
                             if (reading.longPressLikeEnabled) {
                                 onShowHint("已开启防误触，请长按点赞")
@@ -417,7 +468,7 @@ fun WeiboStatusCard(
     // iOS-style grouped Action Sheet (`UI_DESIGN_SYSTEM.md` §4.2)
     if (menuSheetOpen) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
+        FolioModalBottomSheet(
             onDismissRequest = { menuSheetOpen = false },
             sheetState = sheetState,
             containerColor = tokens.canvas,
@@ -542,7 +593,7 @@ private fun RetweetSection(
         modifier = modifier
             .fillMaxWidth()
             .folioRecessedWell(
-                shape = RoundedCornerShape(14.dp),
+                shape = CardWellShape,
                 backgroundColor = tokens.surface,
             )
             .clickable { onRetweetClick(retweet) }
@@ -652,6 +703,10 @@ fun StatusMediaSection(
             val rows = visibleItems.chunked(columns)
             val reading = FolioDesign.readingStyle
             val gridCorner = reading.gridImageCornerDp
+            val density = LocalDensity.current
+            val screenWidthPx = with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
+            val horizontalPadPx = with(density) { (tokens.gutter * 2f + 6.dp * (columns - 1)).toPx() }
+            val gridCellPx = ((screenWidthPx - horizontalPadPx) / columns).toInt().coerceAtLeast(160)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 rows.forEachIndexed { rowIdx, rowItems ->
                     Row(
@@ -666,6 +721,8 @@ fun StatusMediaSection(
                                 onClick = { onMediaClick(items, globalIdx) },
                                 cornerRadius = gridCorner,
                                 imageUrl = item.feedPreviewUrl(reading.imageQualityTier, isSingle = false),
+                                targetWidthPx = gridCellPx,
+                                targetHeightPx = gridCellPx,
                                 modifier = Modifier
                                     .weight(1f)
                                     .aspectRatio(1f),
@@ -709,6 +766,7 @@ fun StatusMediaSection(
 
 /**
  * Single image / video preview preserving aspect ratio:
+ * - Uses a zero-subcomposition custom [Layout] instead of `BoxWithConstraints`
  * - Zero grey left/right margins (left-aligned when portrait/narrow, cropped cleanly when landscape)
  * - Tall portrait images capped at <= half previous max height (0.75x width / 29% screen height)
  * - Keeps `SingleImagePreviewSpecTest` green.
@@ -719,70 +777,84 @@ private fun SingleMediaPreview(
     pauseImageLoading: Boolean,
     onClick: () -> Unit,
 ) {
-    BoxWithConstraints(
-        modifier = Modifier.fillMaxWidth(),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        val containerWidth = maxWidth
-        val screenHeight = LocalConfiguration.current.screenHeightDp.dp
-        val maxPreviewHeight = minOf(
-            containerWidth * MAX_SINGLE_IMAGE_HEIGHT_RATIO,
-            screenHeight * 0.29f,
-        ).coerceAtLeast(110.dp)
-        val effectiveMaxRatio = (maxPreviewHeight / containerWidth)
-            .coerceAtMost(MAX_SINGLE_IMAGE_HEIGHT_RATIO)
-            .coerceAtLeast(0.1f)
+    val reading = FolioDesign.readingStyle
+    val density = LocalDensity.current
+    val config = LocalConfiguration.current
+    val screenWidthPx = with(density) { config.screenWidthDp.dp.toPx() }.toInt().coerceAtLeast(320)
+    val screenHeightPx = with(density) { config.screenHeightDp.dp.toPx() }
+    val minHeightPx = with(density) { 110.dp.toPx() }
+    val maxSingleTargetHeightPx = minOf(
+        screenWidthPx * MAX_SINGLE_IMAGE_HEIGHT_RATIO,
+        screenHeightPx * 0.29f,
+    ).coerceAtLeast(minHeightPx).toInt().coerceAtLeast(240)
+    val previewUrl = item.feedPreviewUrl(reading.imageQualityTier, isSingle = true)
+    var measuredSize by remember(item.id, previewUrl) {
+        mutableStateOf<Pair<Int, Int>?>(null)
+    }
+    val effectiveW = if (item.width > 0) item.width else measuredSize?.first ?: 0
+    val effectiveH = if (item.height > 0) item.height else measuredSize?.second ?: 0
+    val isPortrait = effectiveW > 0 && effectiveH > 0 && effectiveW < effectiveH
+    val imageAlignment = if (isPortrait && item.type != WeiboMediaType.VIDEO) {
+        Alignment.TopCenter
+    } else {
+        Alignment.Center
+    }
+    val singleCorner = reading.singleImageCornerDp
 
-        val reading = FolioDesign.readingStyle
-        val previewUrl = item.feedPreviewUrl(reading.imageQualityTier, isSingle = true)
-        var measuredSize by remember(item.id, previewUrl) {
-            mutableStateOf<Pair<Int, Int>?>(null)
-        }
-        val effectiveW = if (item.width > 0) item.width else measuredSize?.first ?: 0
-        val effectiveH = if (item.height > 0) item.height else measuredSize?.second ?: 0
-
-        val singleCorner = reading.singleImageCornerDp
-        if (effectiveW > 0 && effectiveH > 0 && effectiveW < effectiveH) {
-            val ratio = effectiveW.toFloat() / effectiveH.toFloat()
-            val targetHeight = minOf(containerWidth / ratio, maxPreviewHeight)
-            val targetWidth = if (item.type == WeiboMediaType.VIDEO) {
-                (targetHeight * ratio).coerceIn(110.dp, containerWidth)
-            } else {
-                (targetHeight * ratio).coerceIn(minOf(containerWidth * 0.52f, containerWidth), containerWidth)
-            }
+    Layout(
+        content = {
             MediaTile(
                 item = item,
                 pauseImageLoading = pauseImageLoading,
                 onClick = onClick,
                 cornerRadius = singleCorner,
-                modifier = Modifier
-                    .width(targetWidth)
-                    .height(targetHeight),
+                modifier = Modifier,
                 imageUrl = previewUrl,
+                targetWidthPx = screenWidthPx,
+                targetHeightPx = maxSingleTargetHeightPx,
                 contentScale = ContentScale.Crop,
-                imageAlignment = if (item.type == WeiboMediaType.VIDEO) Alignment.Center else Alignment.TopCenter,
+                imageAlignment = imageAlignment,
                 onIntrinsicSize = { w, h -> measuredSize = w to h },
             )
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) { measurables, constraints ->
+        val containerWidthPx = constraints.maxWidth.coerceAtLeast(1)
+        val maxPreviewHeightPx = minOf(
+            containerWidthPx * MAX_SINGLE_IMAGE_HEIGHT_RATIO,
+            screenHeightPx * 0.29f,
+        ).coerceAtLeast(minHeightPx)
+        val effectiveMaxRatio = (maxPreviewHeightPx / containerWidthPx)
+            .coerceAtMost(MAX_SINGLE_IMAGE_HEIGHT_RATIO)
+            .coerceAtLeast(0.1f)
+
+        val targetWidthPx: Int
+        val targetHeightPx: Int
+        if (isPortrait) {
+            val ratio = effectiveW.toFloat() / effectiveH.toFloat()
+            val hPx = minOf(containerWidthPx / ratio, maxPreviewHeightPx)
+            val minW = if (item.type == WeiboMediaType.VIDEO) {
+                minHeightPx
+            } else {
+                minOf(containerWidthPx * 0.52f, containerWidthPx.toFloat())
+            }
+            targetWidthPx = (hPx * ratio).coerceIn(minW, containerWidthPx.toFloat()).toInt().coerceAtLeast(1)
+            targetHeightPx = hPx.toInt().coerceAtLeast(1)
         } else {
             val spec = singleImagePreviewSpec(
                 imageWidth = effectiveW,
                 imageHeight = effectiveH,
                 maxHeightRatio = effectiveMaxRatio,
             )
-            val targetHeight = (containerWidth * spec.heightRatio).coerceAtMost(maxPreviewHeight)
-            MediaTile(
-                item = item,
-                pauseImageLoading = pauseImageLoading,
-                onClick = onClick,
-                cornerRadius = singleCorner,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(targetHeight),
-                imageUrl = previewUrl,
-                contentScale = ContentScale.Crop,
-                imageAlignment = if (spec.cropped && spec.portrait) Alignment.TopCenter else Alignment.Center,
-                onIntrinsicSize = { w, h -> measuredSize = w to h },
-            )
+            targetWidthPx = containerWidthPx
+            targetHeightPx = (containerWidthPx * spec.heightRatio).coerceAtMost(maxPreviewHeightPx).toInt().coerceAtLeast(1)
+        }
+
+        val placeable = measurables.first().measure(
+            Constraints.fixed(width = targetWidthPx, height = targetHeightPx),
+        )
+        layout(width = containerWidthPx, height = targetHeightPx) {
+            placeable.placeRelative(x = 0, y = 0)
         }
     }
 }
@@ -821,6 +893,14 @@ internal fun singleImagePreviewSpec(
 
 private const val MAX_SINGLE_IMAGE_HEIGHT_RATIO = 0.75f
 private const val MIN_LANDSCAPE_HEIGHT_RATIO = 1f / 2.4f
+private val MediaBadgeShape = RoundedCornerShape(6.dp)
+
+internal fun resolveMediaInfoBadgeText(item: WeiboMediaItem): String? = when (item.type) {
+    WeiboMediaType.GIF -> "GIF"
+    WeiboMediaType.LIVE_PHOTO -> "Live"
+    WeiboMediaType.VIDEO -> item.durationText?.trim()?.takeIf { it.isNotEmpty() }
+    WeiboMediaType.IMAGE -> null
+}
 
 private val WeiboMediaItem.singlePreviewUrl: String
     get() = when (type) {
@@ -836,6 +916,8 @@ private fun MediaTile(
     cornerRadius: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier,
     imageUrl: String = item.thumbnailUrl,
+    targetWidthPx: Int = 0,
+    targetHeightPx: Int = 0,
     contentScale: ContentScale = ContentScale.Crop,
     imageAlignment: Alignment = Alignment.Center,
     onIntrinsicSize: ((Int, Int) -> Unit)? = null,
@@ -844,6 +926,15 @@ private fun MediaTile(
     val transitionRegistry = LocalMediaTransitionRegistry.current
     val transitionKey = mediaTransitionKey(item.id, item.thumbnailUrl)
     val shape = RoundedCornerShape(cornerRadius)
+    val imageModel: Any = if (targetWidthPx > 0 && targetHeightPx > 0) {
+        rememberDownsampledImageRequest(
+            url = imageUrl,
+            widthPx = targetWidthPx,
+            heightPx = targetHeightPx,
+        )
+    } else {
+        imageUrl
+    }
     Box(
         modifier = modifier
             .folioMediaTransitionAnchor(
@@ -857,7 +948,7 @@ private fun MediaTile(
     ) {
         if (!pauseImageLoading) {
             AsyncImage(
-                model = imageUrl,
+                model = imageModel,
                 contentDescription = null,
                 contentScale = contentScale,
                 alignment = imageAlignment,
@@ -893,6 +984,34 @@ private fun MediaTile(
                 )
             }
         }
+
+        if (FolioDesign.readingStyle.showMediaInfoBadges) {
+            val badgeText = resolveMediaInfoBadgeText(item)
+            if (badgeText != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .clip(MediaBadgeShape)
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .border(0.5.dp, Color.White.copy(alpha = 0.16f), MediaBadgeShape)
+                        .padding(horizontal = 5.5.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            lineHeight = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = Color.White,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -914,8 +1033,14 @@ private fun AvatarImage(
         contentAlignment = Alignment.Center,
     ) {
         if (url.isNotBlank() && !pauseImageLoading) {
+            val avatarPx = with(LocalDensity.current) { 40.dp.roundToPx() }
+            val request = rememberDownsampledImageRequest(
+                url = url,
+                widthPx = avatarPx,
+                heightPx = avatarPx,
+            )
             AsyncImage(
-                model = url,
+                model = request,
                 contentDescription = fallbackName,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -938,10 +1063,20 @@ private fun ActionCounter(
     highlighted: Boolean,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
+    bounceKey: Any? = null,
     modifier: Modifier = Modifier,
 ) {
     val tokens = FolioDesign.tokens
-    val tint = if (highlighted) tokens.semanticRed else tokens.inkSecondary
+    val tint by animateColorAsState(
+        targetValue = if (highlighted) tokens.semanticRed else tokens.inkSecondary,
+        animationSpec = FolioMotion.colorSpec(),
+        label = "actionCounterTint",
+    )
+    val bounceScale = if (bounceKey != null) {
+        rememberTactileBounceScale(active = highlighted, key = bounceKey)
+    } else {
+        1f
+    }
     Row(
         modifier = modifier
             .clip(CircleShape)
@@ -960,7 +1095,12 @@ private fun ActionCounter(
             imageVector = icon,
             contentDescription = fallbackLabel,
             tint = tint,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier
+                .size(18.dp)
+                .graphicsLayer {
+                    scaleX = bounceScale
+                    scaleY = bounceScale
+                },
         )
         Text(
             text = if (count > 0) formatCompactCount(count) else fallbackLabel,

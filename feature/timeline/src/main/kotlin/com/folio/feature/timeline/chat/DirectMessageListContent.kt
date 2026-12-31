@@ -48,7 +48,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.folio.core.ui.FolioModalBottomSheet
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -785,7 +785,7 @@ private fun DirectMessageConversationActionSheet(
 ) {
     val tokens = FolioDesign.tokens
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    FolioModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = tokens.canvas,
@@ -893,7 +893,7 @@ fun StartDirectMessageSheet(
     }
     val combinedUsers = (filteredFollowings + state.remoteResults).distinctBy { it.uid }
 
-    ModalBottomSheet(
+    FolioModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = tokens.canvas,
         scrimColor = tokens.scrim,

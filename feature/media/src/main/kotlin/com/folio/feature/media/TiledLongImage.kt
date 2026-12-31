@@ -6,7 +6,7 @@ import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
 import android.os.Build
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
+import com.folio.core.ui.FolioMotion
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -25,7 +25,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -39,7 +40,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -134,6 +137,76 @@ internal fun computeLongImagePanStep(
     return clamped to scrollDelta
 }
 
+internal fun resolveLongImageTopVisiblePx(
+    initialTopInsetPx: Float,
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffset: Int,
+): Float {
+    if (firstVisibleItemIndex > 0) return 0f
+    return (initialTopInsetPx - firstVisibleItemScrollOffset).coerceAtLeast(0f)
+}
+
+internal enum class LongImageScrollChromeAction {
+    NONE,
+    HIDE,
+    SHOW,
+}
+
+internal data class LongImageScrollChromeTracker(
+    val prevIndex: Int = 0,
+    val prevOffset: Int = 0,
+    val upwardAccumPx: Int = 0,
+    val downwardAccumPx: Int = 0,
+)
+
+internal fun evaluateLongImageScrollChrome(
+    tracker: LongImageScrollChromeTracker,
+    isScrollInProgress: Boolean,
+    currIndex: Int,
+    currOffset: Int,
+    hideThresholdPx: Int,
+    revealDeltaPx: Int,
+): Pair<LongImageScrollChromeTracker, LongImageScrollChromeAction> {
+    if (!isScrollInProgress) {
+        return tracker.copy(
+            prevIndex = currIndex,
+            prevOffset = currOffset,
+            upwardAccumPx = 0,
+            downwardAccumPx = 0,
+        ) to LongImageScrollChromeAction.NONE
+    }
+    val indexDelta = currIndex - tracker.prevIndex
+    val boundaryStep = (revealDeltaPx + hideThresholdPx).coerceAtLeast(1)
+    val rawStepPx = when {
+        indexDelta == 0 -> currOffset - tracker.prevOffset
+        indexDelta > 0 -> boundaryStep
+        else -> -boundaryStep
+    }
+    return when {
+        rawStepPx > 0 -> {
+            val nextDown = tracker.downwardAccumPx + rawStepPx
+            val shouldHide = (currIndex > 0 || currOffset > hideThresholdPx) && nextDown >= hideThresholdPx
+            tracker.copy(
+                prevIndex = currIndex,
+                prevOffset = currOffset,
+                upwardAccumPx = 0,
+                downwardAccumPx = if (shouldHide) 0 else nextDown,
+            ) to if (shouldHide) LongImageScrollChromeAction.HIDE else LongImageScrollChromeAction.NONE
+        }
+        rawStepPx < 0 -> {
+            val nextUp = tracker.upwardAccumPx - rawStepPx
+            val shouldShow = (currIndex == 0 && currOffset <= hideThresholdPx) || nextUp >= revealDeltaPx
+            tracker.copy(
+                prevIndex = currIndex,
+                prevOffset = currOffset,
+                upwardAccumPx = if (shouldShow) 0 else nextUp,
+                downwardAccumPx = 0,
+            ) to if (shouldShow) LongImageScrollChromeAction.SHOW else LongImageScrollChromeAction.NONE
+        }
+        else -> tracker.copy(prevIndex = currIndex, prevOffset = currOffset) to LongImageScrollChromeAction.NONE
+    }
+}
+
 /**
  * Renders ultra-long Weibo images using Android's native `BitmapRegionDecoder` sliced into
  * crisp vertical tiles starting from the top (`y = 0`), preventing blur or OOM.
@@ -147,6 +220,10 @@ fun TiledLongImage(
     onTap: () -> Unit,
     onLongPress: () -> Unit,
     onScaleChanged: (Float) -> Unit = {},
+    previewBitmap: Bitmap? = null,
+    onUserScrollDown: () -> Unit = {},
+    onUserScrollUp: () -> Unit = {},
+    onVisibleTopOffsetPxChanged: (Float) -> Unit = {},
     topToolbarClearance: Dp = 60.dp,
     bottomClearance: Dp = 24.dp,
     modifier: Modifier = Modifier,
@@ -155,11 +232,20 @@ fun TiledLongImage(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val effectiveTopClearance = statusTop + topToolbarClearance
+    val effectiveTopClearancePx = with(density) { effectiveTopClearance.toPx() }
+    val hideThresholdPx = with(density) { 20.dp.toPx() }.toInt()
+    val revealDeltaPx = with(density) { 24.dp.toPx() }.toInt()
+    val currentOnUserScrollDown by rememberUpdatedState(onUserScrollDown)
+    val currentOnUserScrollUp by rememberUpdatedState(onUserScrollUp)
+    val currentOnVisibleTopOffsetPxChanged by rememberUpdatedState(onVisibleTopOffsetPxChanged)
 
     var cachedFile by remember(url) { mutableStateOf<File?>(null) }
     var decoder by remember(url) { mutableStateOf<BitmapRegionDecoder?>(null) }
     var tiles by remember(url) { mutableStateOf<List<LongImageTile>>(emptyList()) }
     var loadError by remember(url) { mutableStateOf<String?>(null) }
+    var firstTileReady by remember(url) { mutableStateOf(false) }
 
     val scaleAnim = remember(url) { Animatable(1f) }
     val offsetXAnim = remember(url) { Animatable(0f) }
@@ -167,6 +253,41 @@ fun TiledLongImage(
 
     LaunchedEffect(scaleAnim.value) {
         onScaleChanged(scaleAnim.value)
+    }
+
+    LaunchedEffect(listState, effectiveTopClearancePx) {
+        var tracker = LongImageScrollChromeTracker(
+            prevIndex = listState.firstVisibleItemIndex,
+            prevOffset = listState.firstVisibleItemScrollOffset,
+        )
+        currentOnVisibleTopOffsetPxChanged(
+            resolveLongImageTopVisiblePx(effectiveTopClearancePx, tracker.prevIndex, tracker.prevOffset),
+        )
+        snapshotFlow {
+            Triple(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+                listState.isScrollInProgress,
+            )
+        }.collect { (currIndex, currOffset, isScrolling) ->
+            currentOnVisibleTopOffsetPxChanged(
+                resolveLongImageTopVisiblePx(effectiveTopClearancePx, currIndex, currOffset),
+            )
+            val (nextTracker, action) = evaluateLongImageScrollChrome(
+                tracker = tracker,
+                isScrollInProgress = isScrolling,
+                currIndex = currIndex,
+                currOffset = currOffset,
+                hideThresholdPx = hideThresholdPx,
+                revealDeltaPx = revealDeltaPx,
+            )
+            tracker = nextTracker
+            when (action) {
+                LongImageScrollChromeAction.HIDE -> currentOnUserScrollDown()
+                LongImageScrollChromeAction.SHOW -> currentOnUserScrollUp()
+                LongImageScrollChromeAction.NONE -> Unit
+            }
+        }
     }
 
     DisposableEffect(url) {
@@ -178,6 +299,7 @@ fun TiledLongImage(
     LaunchedEffect(url) {
         loadError = null
         tiles = emptyList()
+        firstTileReady = false
         runCatching {
             val file = withContext(Dispatchers.IO) {
                 val dir = File(context.cacheDir, "long_img_cache").apply { mkdirs() }
@@ -233,7 +355,6 @@ fun TiledLongImage(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .statusBarsPadding()
             .clipToBounds(),
         contentAlignment = Alignment.Center,
     ) {
@@ -255,7 +376,7 @@ fun TiledLongImage(
                                 currentScale = scaleAnim.value,
                                 targetScale = 2.5f,
                             )
-                            val spec = spring<Float>(dampingRatio = 0.85f, stiffness = 420f)
+                            val spec = FolioMotion.mediaZoomSpring<Float>()
                             scope.launch {
                                 coroutineScope {
                                     launch { scaleAnim.animateTo(targetScale, spec) }
@@ -352,7 +473,7 @@ fun TiledLongImage(
                                 viewportWidth = vpW,
                                 viewportHeight = vpH,
                             )
-                            val spec = spring<Float>(dampingRatio = 0.85f, stiffness = 420f)
+                            val spec = FolioMotion.mediaZoomSpring<Float>()
                             scope.launch {
                                 coroutineScope {
                                     launch { scaleAnim.animateTo(clampedScale, spec) }
@@ -365,6 +486,22 @@ fun TiledLongImage(
                 },
             contentAlignment = Alignment.Center,
         ) {
+            val hasPreview = previewBitmap != null && !previewBitmap.isRecycled
+            if (loadError == null && !firstTileReady && hasPreview) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = effectiveTopClearance),
+                ) {
+                    Image(
+                        bitmap = previewBitmap!!.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.TopCenter,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
             when {
                 loadError != null -> {
                     Column(
@@ -379,7 +516,15 @@ fun TiledLongImage(
                     }
                 }
                 decoder == null || tiles.isEmpty() -> {
-                    CircularProgressIndicator(color = Color.White)
+                    if (hasPreview) {
+                        CircularProgressIndicator(
+                            color = Color.White.copy(alpha = 0.85f),
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    } else {
+                        CircularProgressIndicator(color = Color.White)
+                    }
                 }
                 else -> {
                     val activeDecoder = decoder!!
@@ -388,7 +533,7 @@ fun TiledLongImage(
                         state = listState,
                         userScrollEnabled = scaleAnim.value <= 1.02f,
                         contentPadding = PaddingValues(
-                            top = topToolbarClearance,
+                            top = effectiveTopClearance,
                             bottom = navBottom + bottomClearance,
                         ),
                         modifier = Modifier
@@ -408,7 +553,7 @@ fun TiledLongImage(
                             var bitmap by remember(tile.index, activeDecoder) { mutableStateOf<Bitmap?>(null) }
 
                             LaunchedEffect(tile.index, activeDecoder) {
-                                bitmap = withContext(Dispatchers.IO) {
+                                val decoded = withContext(Dispatchers.IO) {
                                     runCatching {
                                         val opts = BitmapFactory.Options().apply {
                                             inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -417,6 +562,10 @@ fun TiledLongImage(
                                             activeDecoder.decodeRegion(tile.rect, opts)
                                         }
                                     }.getOrNull()
+                                }
+                                bitmap = decoded
+                                if (tile.index == 0 && decoded != null) {
+                                    firstTileReady = true
                                 }
                             }
 
@@ -434,7 +583,7 @@ fun TiledLongImage(
                                         contentScale = ContentScale.FillWidth,
                                         modifier = Modifier.fillMaxSize(),
                                     )
-                                } else {
+                                } else if (!hasPreview || tile.index > 0) {
                                     CircularProgressIndicator(color = Color.White.copy(alpha = 0.6f))
                                 }
                             }

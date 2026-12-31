@@ -218,4 +218,26 @@ class MediaTransitionMathTest {
             0.001f,
         )
     }
+
+    @Test
+    fun `computeUltraLongLandingRect handles normal, zero, clamped, and invalid inputs`() {
+        val normal = computeUltraLongLandingRect(1080f, 2400f, 270f)
+        assertEquals(0f, normal.left, 0.01f)
+        assertEquals(270f, normal.top, 0.01f)
+        assertEquals(1080f, normal.width, 0.01f)
+        assertEquals(2130f, normal.height, 0.01f)
+        assertEquals(0f, normal.cornerRadiusPx, 0.01f)
+
+        val zeroInset = computeUltraLongLandingRect(1080f, 2400f, 0f)
+        assertEquals(0f, zeroInset.top, 0.01f)
+        assertEquals(2400f, zeroInset.height, 0.01f)
+
+        val clamped = computeUltraLongLandingRect(1080f, 500f, 900f)
+        assertEquals(499f, clamped.top, 0.01f)
+        assertEquals(1f, clamped.height, 0.01f)
+
+        val invalid = computeUltraLongLandingRect(0f, 2400f, 100f)
+        assertEquals(0f, invalid.width, 0.01f)
+        assertEquals(0f, invalid.height, 0.01f)
+    }
 }

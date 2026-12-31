@@ -63,6 +63,7 @@ import com.folio.core.network.StoredAccountCredentials
 import com.folio.core.network.WeiboDeepLinkParser
 import com.folio.core.network.WeiboHeaderInterceptor
 import com.folio.core.network.WeiboSessionStore
+import com.folio.core.ui.LocalPageIsForeground
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -119,7 +120,7 @@ fun InAppBrowserScreen(
         }
     }
 
-    BackHandler(enabled = webViewRef?.canGoBack() == true) {
+    BackHandler(enabled = LocalPageIsForeground.current && webViewRef?.canGoBack() == true) {
         webViewRef?.goBack()
     }
 

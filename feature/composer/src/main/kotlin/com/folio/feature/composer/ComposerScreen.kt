@@ -81,6 +81,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.folio.core.ui.FolioDesign
 import com.folio.core.ui.FolioHairlineDivider
+import com.folio.core.ui.FolioMotion
 import com.folio.core.ui.FolioTactilePillButton
 import com.folio.core.ui.folioRecessedWell
 import com.folio.core.ui.rememberFolioHaptics
@@ -174,7 +175,10 @@ fun ComposerScreen(
         }
     }
 
-    BackHandler(enabled = state.editingMediaItem == null) {
+    val hasDraftContent = state.textFieldValue.text.isNotBlank() ||
+        state.mediaItems.isNotEmpty() ||
+        !state.articleUrl.isNullOrBlank()
+    BackHandler(enabled = state.editingMediaItem == null && (state.showEmojiPanel || (state.isDirty && hasDraftContent))) {
         if (state.showEmojiPanel) {
             viewModel.closeEmojiPanel()
         } else {
@@ -358,7 +362,11 @@ fun ComposerScreen(
                     .navigationBarsPadding()
                     .imePadding(),
             ) {
-                AnimatedVisibility(visible = state.showEmojiPanel) {
+                AnimatedVisibility(
+                    visible = state.showEmojiPanel,
+                    enter = FolioMotion.panelEnter(),
+                    exit = FolioMotion.panelExit(),
+                ) {
                     EmojiPickerPanel(
                         categories = state.emojiCategories,
                         isSyncing = state.emojiSyncing,

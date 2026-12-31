@@ -55,7 +55,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.folio.core.ui.FolioModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -99,6 +99,7 @@ import com.folio.core.ui.LocalMediaTransitionRegistry
 import com.folio.core.ui.folioMediaTransitionAnchor
 import com.folio.core.ui.mediaTransitionKey
 import com.folio.core.network.WeiboUser
+import com.folio.core.ui.FolioMotion
 import com.folio.core.ui.FolioDesign
 import com.folio.core.ui.FolioGroupedCard
 import com.folio.core.ui.FolioGroupedRow
@@ -321,7 +322,11 @@ fun DirectMessageChatScreen(
                     .imePadding(),
             ) {
                 FolioHairlineDivider()
-                AnimatedVisibility(visible = stagedImages.isNotEmpty()) {
+                AnimatedVisibility(
+                    visible = stagedImages.isNotEmpty(),
+                    enter = FolioMotion.panelEnter(),
+                    exit = FolioMotion.panelExit(),
+                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -467,7 +472,11 @@ fun DirectMessageChatScreen(
                     }
                 }
 
-                AnimatedVisibility(visible = showEmojiPicker) {
+                AnimatedVisibility(
+                    visible = showEmojiPicker,
+                    enter = FolioMotion.panelEnter(),
+                    exit = FolioMotion.panelExit(),
+                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -597,7 +606,7 @@ fun DirectMessageChatScreen(
     }
 
     if (showMenuSheet) {
-        ModalBottomSheet(
+        FolioModalBottomSheet(
             onDismissRequest = { showMenuSheet = false },
             containerColor = tokens.canvas,
             scrimColor = tokens.scrim,

@@ -8,6 +8,7 @@ import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.gif.AnimatedImageDecoder
+import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.folio.core.database.FolioDatabase
 import com.folio.core.database.FolioPreferencesRepository
@@ -156,6 +157,13 @@ class FolioApplication : Application(), SingletonImageLoader.Factory {
     override fun newImageLoader(context: Context): ImageLoader {
         val cacheLimit = FolioPreferencesRepository.readCacheSizeLimitSync(context)
         return ImageLoader.Builder(context)
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizePercent(context, 0.25)
+                    .strongReferencesEnabled(true)
+                    .weakReferencesEnabled(true)
+                    .build()
+            }
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(context.cacheDir, CacheStorageManager.COIL_IMAGE_CACHE_DIR))

@@ -2,7 +2,7 @@ package com.folio.feature.discovery.search
 
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import com.folio.core.ui.FolioMotion
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
@@ -28,7 +28,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.folio.core.ui.FolioModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -89,7 +89,7 @@ internal fun HotSearchCategoryEditorSheet(
 
     val enabledCount = orderedItems.count { it.enabled }
 
-    ModalBottomSheet(
+    FolioModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = tokens.canvas,
@@ -201,12 +201,12 @@ internal fun HotSearchCategoryEditorSheet(
 
                     val liftScale by animateFloatAsState(
                         targetValue = if (isDragging) 1.03f else 1f,
-                        animationSpec = tween(160),
+                        animationSpec = FolioMotion.pressSpring(),
                         label = "hotCategoryLiftScale",
                     )
                     val liftElevation by animateDpAsState(
                         targetValue = if (isDragging) 12.dp else 0.dp,
-                        animationSpec = tween(160),
+                        animationSpec = FolioMotion.pressDpSpring(),
                         label = "hotCategoryLiftElevation",
                     )
                     val liftShadowPx = with(density) { liftElevation.toPx() }

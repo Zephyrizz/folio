@@ -123,6 +123,7 @@ data class WeiboStatus(
     val commentsCount: Int = 0,
     val attitudesCount: Int = 0,
     val liked: Boolean = false,
+    val reposted: Boolean = false,
     val favorited: Boolean = false,
     val retweetedStatus: WeiboStatus? = null,
     val commentManageHint: String? = null,

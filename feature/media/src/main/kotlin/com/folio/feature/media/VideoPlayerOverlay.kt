@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.media.AudioManager
+import android.os.SystemClock
 import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
@@ -63,7 +64,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.folio.core.ui.FolioModalBottomSheet
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -131,7 +132,10 @@ import coil3.compose.AsyncImage
 import com.folio.core.network.VideoQualityOption
 import com.folio.core.network.VideoSubtitleTrack
 import com.folio.core.ui.FolioDesign
-import com.folio.core.ui.FolioEaseOut
+import com.folio.core.ui.FolioMotion
+import com.folio.core.ui.FolioPageTransitionMath
+import com.folio.core.ui.FolioPredictiveBackEffect
+import com.folio.core.ui.applyDragToBounds
 import com.folio.core.ui.FolioSheetHandle
 import com.folio.core.ui.LocalMediaTransitionRegistry
 import com.folio.core.ui.MediaSourceBounds
@@ -199,6 +203,17 @@ fun VideoPlayerOverlay(
     }
     val openProgress = remember(videoKey) { Animatable(if (skipOpenTransition) 1f else 0f) }
     val closeProgress = remember(videoKey) { Animatable(0f) }
+    val predictiveBackReturnAnim = remember(videoKey) { Animatable(0f) }
+    var isDraggingPredictiveBack by remember(videoKey) { mutableStateOf(false) }
+    var livePredictiveProgress by remember(videoKey) { mutableFloatStateOf(0f) }
+    var predictiveBackReturnJob by remember(videoKey) { mutableStateOf<Job?>(null) }
+    var recentCancelledBackProgress by remember(videoKey) { mutableFloatStateOf(0f) }
+    var recentCancelledBackFromRight by remember(videoKey) { mutableStateOf(false) }
+    var recentCancelledBackAtMs by remember(videoKey) { mutableLongStateOf(0L) }
+    var predictiveSwipeFromRight by remember(videoKey) { mutableStateOf(false) }
+    var closeStartScale by remember(videoKey) { mutableFloatStateOf(1f) }
+    var closeStartTx by remember(videoKey) { mutableFloatStateOf(0f) }
+    var closeStartCornerDp by remember(videoKey) { mutableFloatStateOf(0f) }
     var openSourceBounds by remember(videoKey) { mutableStateOf<MediaSourceBounds?>(null) }
     var closeStartBounds by remember(videoKey) { mutableStateOf<MediaSourceBounds?>(null) }
     var closeTargetBounds by remember(videoKey) { mutableStateOf<MediaSourceBounds?>(null) }
@@ -691,7 +706,12 @@ fun VideoPlayerOverlay(
         }
     }
 
-    fun requestAnimatedClose() {
+    fun requestAnimatedClose(
+        dragOffset: Offset = Offset.Zero,
+        dragScale: Float = 1f,
+        startAlpha: Float = 1f,
+        startCornerDp: Float = 0f,
+    ) {
         if (transitionPhase == VideoTransitionPhase.CLOSING) return
         showControls = false
         showSpeedMenu = false
@@ -704,9 +724,17 @@ fun VideoPlayerOverlay(
             val openFraction = openProgress.value.coerceIn(0f, 1f)
             closeStartBounds = lerpBounds(openSourceBounds!!, fitted, openFraction)
             closeStartBackdropAlpha = openFraction
+            closeStartScale = 1f
+            closeStartTx = 0f
+            closeStartCornerDp = with(density) { (closeStartBounds?.cornerRadiusPx ?: 0f).toDp().value }
         } else {
-            closeStartBounds = fitted
-            closeStartBackdropAlpha = 1f
+            val cornerPx = with(density) { startCornerDp.dp.toPx() }
+            closeStartBounds = applyDragToBounds(fitted, dragOffset.x, dragOffset.y, dragScale)
+                .copy(cornerRadiusPx = cornerPx.coerceAtLeast(0f))
+            closeStartBackdropAlpha = startAlpha.coerceIn(0f, 1f)
+            closeStartScale = dragScale
+            closeStartTx = dragOffset.x
+            closeStartCornerDp = startCornerDp.coerceAtLeast(0f)
         }
 
         val canSharedClose = !isInPipMode && !isLandscape && viewportWidthPx > 0f && viewportHeightPx > 0f
@@ -759,16 +787,13 @@ fun VideoPlayerOverlay(
             openProgress.snapTo(0f)
             openProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = 0.86f,
-                    stiffness = 380f,
-                ),
+                animationSpec = FolioMotion.mediaOpenSpring(),
             )
         } else {
             openProgress.snapTo(0f)
             openProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 200, easing = FolioEaseOut),
+                animationSpec = FolioMotion.fadeSpec(),
             )
         }
         if (transitionPhase == VideoTransitionPhase.OPENING) {
@@ -782,16 +807,13 @@ fun VideoPlayerOverlay(
             if (closeTargetBounds != null) {
                 closeProgress.animateTo(
                     targetValue = 1f,
-                    animationSpec = spring(
-                        dampingRatio = 0.88f,
-                        stiffness = 420f,
-                    ),
+                    animationSpec = FolioMotion.mediaCloseSpring(),
                 )
             } else {
                 activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 closeProgress.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 180, easing = FolioEaseOut),
+                    animationSpec = FolioMotion.fadeSpec(),
                 )
             }
             registry?.clearHiddenIfMatches(videoKey)
@@ -799,11 +821,80 @@ fun VideoPlayerOverlay(
         }
     }
 
-    BackHandler(enabled = !isInPipMode) { requestAnimatedClose() }
+    FolioPredictiveBackEffect(
+        enabled = !isInPipMode && transitionPhase == VideoTransitionPhase.OPEN,
+        onProgress = { progress, fromRight, _ ->
+            if (transitionPhase != VideoTransitionPhase.OPEN) return@FolioPredictiveBackEffect
+            predictiveBackReturnJob?.cancel()
+            predictiveBackReturnJob = null
+            isDraggingPredictiveBack = true
+            predictiveSwipeFromRight = fromRight
+            val clamped = progress.coerceIn(0f, 1f)
+            livePredictiveProgress = clamped
+            if (clamped > 0.01f) {
+                recentCancelledBackProgress = 0f
+            }
+        },
+        onCancel = {
+            if (transitionPhase != VideoTransitionPhase.OPEN) return@FolioPredictiveBackEffect
+            val startP = livePredictiveProgress.coerceIn(0f, 1f)
+            recentCancelledBackProgress = startP
+            recentCancelledBackFromRight = predictiveSwipeFromRight
+            recentCancelledBackAtMs = SystemClock.uptimeMillis()
+            isDraggingPredictiveBack = false
+            livePredictiveProgress = 0f
+            predictiveBackReturnJob?.cancel()
+            predictiveBackReturnJob = scope.launch {
+                predictiveBackReturnAnim.snapTo(startP)
+                predictiveBackReturnAnim.animateTo(0f, FolioMotion.mediaDismissSpring())
+            }
+        },
+        onCommit = { _ ->
+            if (transitionPhase != VideoTransitionPhase.OPEN) return@FolioPredictiveBackEffect
+            predictiveBackReturnJob?.cancel()
+            predictiveBackReturnJob = null
+            val elapsed = SystemClock.uptimeMillis() - recentCancelledBackAtMs
+            val p = FolioPageTransitionMath.resolveCommitBackProgress(
+                isDragging = isDraggingPredictiveBack,
+                liveProgress = livePredictiveProgress,
+                returnAnimProgress = predictiveBackReturnAnim.value,
+                recentCancelledProgress = recentCancelledBackProgress,
+                elapsedSinceCancelMs = elapsed,
+            )
+            val fromRight = if (isDraggingPredictiveBack || predictiveBackReturnAnim.value >= recentCancelledBackProgress) {
+                predictiveSwipeFromRight
+            } else {
+                recentCancelledBackFromRight
+            }
+            isDraggingPredictiveBack = false
+            livePredictiveProgress = 0f
+            recentCancelledBackProgress = 0f
+            if (p > 0.01f && !isLandscape) {
+                val scale = 1f - 0.16f * p
+                val dir = if (fromRight) -1f else 1f
+                val tx = dir * viewportWidthPx * 0.06f * p
+                val cornerDp = 20f * p
+                requestAnimatedClose(
+                    dragOffset = Offset(tx, 0f),
+                    dragScale = scale,
+                    startAlpha = (1f - 0.65f * p).coerceIn(0f, 1f),
+                    startCornerDp = cornerDp,
+                )
+            } else {
+                requestAnimatedClose()
+            }
+        },
+    )
 
+    val predP = if (!isInPipMode && transitionPhase == VideoTransitionPhase.OPEN) {
+        (if (isDraggingPredictiveBack) livePredictiveProgress else predictiveBackReturnAnim.value).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
     val backdropAlpha = when {
         isInPipMode -> 1f
         transitionPhase == VideoTransitionPhase.OPENING -> openProgress.value.coerceIn(0f, 1f)
+        transitionPhase == VideoTransitionPhase.OPEN -> (1f - 0.65f * predP).coerceIn(0f, 1f)
         transitionPhase == VideoTransitionPhase.CLOSING -> computeClosingBackdropAlpha(closeStartBackdropAlpha, closeProgress.value)
         else -> 1f
     }
@@ -865,14 +956,26 @@ fun VideoPlayerOverlay(
                 .size(wDp, hDp)
                 .clip(RoundedCornerShape(cornerDp))
         } else {
+            val cp = closeProgress.value.coerceIn(0f, 1f)
             val s = when {
                 fallbackOpening -> 0.92f + 0.08f * openProgress.value
-                fallbackClosing -> 1f - 0.14f * closeProgress.value
+                predP > 0f -> 1f - 0.16f * predP
+                fallbackClosing -> closeStartScale * (1f - 0.14f * cp)
                 else -> 1f
+            }
+            val tx = when {
+                predP > 0f -> (if (predictiveSwipeFromRight) -1f else 1f) * widthPx * 0.06f * predP
+                fallbackClosing -> closeStartTx * (1f + 0.35f * cp)
+                else -> 0f
+            }
+            val activeCornerDp = when {
+                predP > 0.01f -> 20f * predP
+                fallbackClosing -> closeStartCornerDp + (20f - closeStartCornerDp).coerceAtLeast(0f) * cp
+                else -> 0f
             }
             val a = when {
                 fallbackOpening -> openProgress.value.coerceIn(0f, 1f)
-                fallbackClosing -> (1f - closeProgress.value).coerceIn(0f, 1f)
+                fallbackClosing -> (1f - cp).coerceIn(0f, 1f)
                 else -> 1f
             }
             Modifier
@@ -880,7 +983,12 @@ fun VideoPlayerOverlay(
                 .graphicsLayer {
                     scaleX = s
                     scaleY = s
+                    translationX = tx
                     alpha = a
+                    if (activeCornerDp > 0.5f) {
+                        shape = RoundedCornerShape(activeCornerDp.dp)
+                        clip = true
+                    }
                 }
         }
 
@@ -1179,8 +1287,8 @@ fun VideoPlayerOverlay(
             // Center Buffering Indicator (subtle Braun OLED Dark Capsule)
             AnimatedVisibility(
                 visible = showBufferingSpinner && hudLabel == null,
-                enter = fadeIn(tween(150, easing = FolioEaseOut)),
-                exit = fadeOut(tween(120, easing = FolioEaseOut)),
+                enter = FolioMotion.overlayControlsEnter(),
+                exit = FolioMotion.overlayControlsExit(),
                 modifier = Modifier.align(Alignment.Center),
             ) {
                 Box(
@@ -1230,9 +1338,9 @@ fun VideoPlayerOverlay(
 
             // Top & Bottom Floating Capsule Chrome
             AnimatedVisibility(
-                visible = showControls,
-                enter = fadeIn(tween(200, easing = FolioEaseOut)),
-                exit = fadeOut(tween(180, easing = FolioEaseOut)),
+                visible = showControls && predP < 0.05f,
+                enter = FolioMotion.overlayControlsEnter(),
+                exit = FolioMotion.overlayControlsExit(),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -1672,7 +1780,7 @@ private fun DarkVideoOptionSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    FolioModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = Color(0xFF131317),

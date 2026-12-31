@@ -35,6 +35,24 @@ fun computeFittedRect(
     )
 }
 
+fun computeUltraLongLandingRect(
+    viewportWidth: Float,
+    viewportHeight: Float,
+    topInsetPx: Float,
+): MediaSourceBounds {
+    if (viewportWidth <= 0f || viewportHeight <= 0f) {
+        return MediaSourceBounds(0f, 0f, 0f, 0f, 0f)
+    }
+    val safeTop = topInsetPx.coerceIn(0f, (viewportHeight - 1f).coerceAtLeast(0f))
+    return MediaSourceBounds(
+        left = 0f,
+        top = safeTop,
+        width = viewportWidth,
+        height = (viewportHeight - safeTop).coerceAtLeast(1f),
+        cornerRadiusPx = 0f,
+    )
+}
+
 fun lerpBounds(
     from: MediaSourceBounds,
     to: MediaSourceBounds,

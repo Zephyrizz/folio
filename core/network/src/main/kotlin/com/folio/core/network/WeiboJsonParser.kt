@@ -8,10 +8,12 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import kotlin.math.roundToInt
 
 /**
  * Unified JSON parser supporting both `m.weibo.cn` and `weibo.com/ajax` payloads.
@@ -738,7 +740,7 @@ object WeiboJsonParser {
                     val videoObjectId = dataObj.nonBlankStr("object_id")
                         ?: itemObj.nonBlankStr("object_id")
                         ?: mediaInfo?.nonBlankStr("media_id")
-                    val duration = formatDuration(mediaInfo?.get("duration")?.jsonPrimitive?.intOrNull)
+                    val duration = formatDuration(extractDurationSeconds(mediaInfo, dataObj))
                     val pagePicObj = (dataObj["page_pic"] as? JsonObject) ?: (itemObj["page_pic"] as? JsonObject)
                     val picInfoObj = dataObj["pic_info"] as? JsonObject
                     val picMiddleObj = (picInfoObj?.get("pic_big") as? JsonObject)
@@ -1497,11 +1499,32 @@ object WeiboJsonParser {
         }
     }
 
+    private fun extractDurationSeconds(mediaInfo: JsonObject?, pageInfo: JsonObject? = null): Int? {
+        fun JsonElement?.positiveSeconds(): Int? {
+            if (this !is JsonPrimitive) return null
+            val raw = runCatching { this.doubleOrNull }.getOrNull() ?: return null
+            if (!raw.isFinite() || raw <= 0.0) return null
+            return raw.roundToInt().coerceAtLeast(1)
+        }
+        val firstPlayInfo = (mediaInfo?.get("playback_list") as? JsonArray)
+            ?.firstOrNull()
+            ?.let { (it as? JsonObject)?.get("play_info") as? JsonObject }
+        return mediaInfo?.get("duration").positiveSeconds()
+            ?: mediaInfo?.get("duration_s").positiveSeconds()
+            ?: pageInfo?.get("duration").positiveSeconds()
+            ?: firstPlayInfo?.get("duration").positiveSeconds()
+    }
+
     private fun formatDuration(seconds: Int?): String? {
         if (seconds == null || seconds <= 0) return null
-        val m = seconds / 60
+        val h = seconds / 3600
+        val m = (seconds % 3600) / 60
         val s = seconds % 60
-        return "%d:%02d".format(m, s)
+        return if (h > 0) {
+            "%d:%02d:%02d".format(h, m, s)
+        } else {
+            "%d:%02d".format(m, s)
+        }
     }
 
     private fun formatCountText(raw: String): String {
@@ -2163,7 +2186,7 @@ object WeiboJsonParser {
             videoQualities = bundle.qualities,
             videoSubtitles = bundle.subtitles,
             videoObjectId = videoObjectId,
-            durationText = formatDuration(mediaInfo?.get("duration")?.jsonPrimitive?.intOrNull),
+            durationText = formatDuration(extractDurationSeconds(mediaInfo, pageInfo)),
             width = width,
             height = height,
         )

@@ -57,9 +57,9 @@ data class FolioDesignTokens(
 
 val LightFolioTokens = FolioDesignTokens(
     isDark = false,
-    canvas = Color(0xFFFFFFFF),
-    surface = Color(0xFFF1F1F4),
-    surfacePressed = Color(0xFFE6E6EB),
+    canvas = Color(0xFFF5F5F5),
+    surface = Color(0xFFECECEF),
+    surfacePressed = Color(0xFFE1E1E6),
     hairline = Color(0x16111111),
     hairlineStrong = Color(0x26111111),
     inkPrimary = Color(0xFF111111),
@@ -69,22 +69,22 @@ val LightFolioTokens = FolioDesignTokens(
     semanticRed = Color(0xFFD93829),
     searchBlue = Color(0xFF007AFF),
     searchBluePressed = Color(0xFF0062CC),
-    glassBg = Color(0xDCF1F1F4),
-    glassPopover = Color(0xF2FFFFFF),
+    glassBg = Color(0xDCECECEF),
+    glassPopover = Color(0xF2F7F7F8),
     glassBorder = Color(0x1C111111),
     bevelTop = Color(0xE0FFFFFF),
     bevelBottom = Color(0x0D111111),
     recessedShadow = Color(0x12111111),
     scrim = Color(0x47111111),
     toastBg = Color(0xFF111111),
-    toastInk = Color(0xFFFFFFFF),
+    toastInk = Color(0xFFF5F5F5),
 )
 
 val DarkFolioTokens = FolioDesignTokens(
     isDark = true,
-    canvas = Color(0xFF08080A),
-    surface = Color(0xFF131317),
-    surfacePressed = Color(0xFF1D1D23),
+    canvas = Color(0xFF121212),
+    surface = Color(0xFF1E1E22),
+    surfacePressed = Color(0xFF28282E),
     hairline = Color(0x17F5F5F7),
     hairlineStrong = Color(0x29F5F5F7),
     inkPrimary = Color(0xFFF5F5F7),
@@ -94,15 +94,15 @@ val DarkFolioTokens = FolioDesignTokens(
     semanticRed = Color(0xFFE5483A),
     searchBlue = Color(0xFF0A84FF),
     searchBluePressed = Color(0xFF0066D6),
-    glassBg = Color(0xDC141419),
-    glassPopover = Color(0xF216161B),
+    glassBg = Color(0xDC1E1E23),
+    glassPopover = Color(0xF2202026),
     glassBorder = Color(0x21F5F5F7),
     bevelTop = Color(0x17FFFFFF),
     bevelBottom = Color(0x73000000),
     recessedShadow = Color(0x8C000000),
     scrim = Color(0x9E000000),
     toastBg = Color(0xFFF5F5F7),
-    toastInk = Color(0xFF08080A),
+    toastInk = Color(0xFF121212),
 )
 
 enum class FolioAccentStyle {
@@ -125,6 +125,7 @@ data class FolioReadingStyle(
     val imageQualityTier: Int = 2,
     val longPressLikeEnabled: Boolean = false,
     val showAuthorBadgeInComments: Boolean = true,
+    val showMediaInfoBadges: Boolean = false,
 )
 
 val LocalFolioTokens = staticCompositionLocalOf { LightFolioTokens }
@@ -295,6 +296,7 @@ fun FolioTheme(
     statusFontSizeSp: Int = 16,
     readingStyle: FolioReadingStyle = FolioReadingStyle(statusFontSizeSp = statusFontSizeSp),
     hapticsEnabled: Boolean = true,
+    predictiveBackEnabled: Boolean = true,
     onShowHint: (String) -> Unit = {},
     content: @Composable () -> Unit,
 ) {
@@ -359,6 +361,7 @@ fun FolioTheme(
         LocalStatusFontSizeSp provides safeFontSp,
         LocalFolioReadingStyle provides effectiveReadingStyle,
         LocalHapticsEnabled provides hapticsEnabled,
+        LocalPredictiveBackEnabled provides predictiveBackEnabled,
         LocalOnShowToast provides onShowHint,
     ) {
         MaterialTheme(

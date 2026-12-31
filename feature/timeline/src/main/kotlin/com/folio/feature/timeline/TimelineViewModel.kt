@@ -1017,7 +1017,7 @@ class TimelineViewModel(
             openWebLogin(WebLoginMode.ADD_ACCOUNT)
             return
         }
-        mutateStatusEverywhere(status.mid) { it.copy(repostsCount = it.repostsCount + 1) }
+        mutateStatusEverywhere(status.mid) { it.copy(repostsCount = it.repostsCount + 1, reposted = true) }
         viewModelScope.launch {
             val res = networkClient.repostStatus(status.mid, "", isFastRepost = true)
             if (res is NetworkResult.Failure) {

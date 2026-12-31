@@ -12,6 +12,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -46,7 +47,10 @@ fun mediaTransitionKey(itemId: String, fallbackUrl: String = ""): String {
 class MediaTransitionRegistry {
     private data class AnchorEntry(
         val token: Any,
-        var bounds: MediaSourceBounds,
+        var bounds: MediaSourceBounds? = null,
+        var coordinates: LayoutCoordinates? = null,
+        var cornerRadiusPx: Float = 0f,
+        var isCircle: Boolean = false,
     )
 
     private val anchorsByKey = mutableMapOf<String, MutableList<AnchorEntry>>()
@@ -82,9 +86,39 @@ class MediaTransitionRegistry {
         val stack = anchorsByKey.getOrPut(key) { mutableListOf() }
         val existingIdx = stack.indexOfFirst { it.token === token }
         if (existingIdx >= 0) {
-            stack[existingIdx].bounds = bounds
+            val entry = stack[existingIdx]
+            entry.bounds = bounds
+            entry.coordinates = null
         } else {
             stack.add(AnchorEntry(token = token, bounds = bounds))
+        }
+    }
+
+    fun updateAnchorCoordinates(
+        key: String,
+        token: Any,
+        coordinates: LayoutCoordinates,
+        cornerRadiusPx: Float,
+        isCircle: Boolean,
+    ) {
+        if (key.isBlank() || !coordinates.isAttached) return
+        val stack = anchorsByKey.getOrPut(key) { mutableListOf() }
+        val existingIdx = stack.indexOfFirst { it.token === token }
+        if (existingIdx >= 0) {
+            val entry = stack[existingIdx]
+            entry.coordinates = coordinates
+            entry.bounds = null
+            entry.cornerRadiusPx = cornerRadiusPx
+            entry.isCircle = isCircle
+        } else {
+            stack.add(
+                AnchorEntry(
+                    token = token,
+                    coordinates = coordinates,
+                    cornerRadiusPx = cornerRadiusPx,
+                    isCircle = isCircle,
+                ),
+            )
         }
     }
 
@@ -105,13 +139,37 @@ class MediaTransitionRegistry {
     ): MediaSourceBounds? {
         if (key.isBlank() || viewportWidthPx <= 0f || viewportHeightPx <= 0f) return null
         val entry = anchorsByKey[key]?.lastOrNull() ?: return null
-        val local = entry.bounds.offsetBy(-rootOffsetX, -rootOffsetY)
+        val resolvedBounds = resolveEntryBounds(entry) ?: return null
+        val local = resolvedBounds.offsetBy(-rootOffsetX, -rootOffsetY)
         if (!local.isValid) return null
         val intersectsViewport = local.right > 0f &&
             local.left < viewportWidthPx &&
             local.bottom > 0f &&
             local.top < viewportHeightPx
         return if (intersectsViewport) local else null
+    }
+
+    private fun resolveEntryBounds(entry: AnchorEntry): MediaSourceBounds? {
+        val coords = entry.coordinates
+        if (coords != null) {
+            if (!coords.isAttached) return null
+            val size = coords.size
+            if (size.width <= 0 || size.height <= 0) return null
+            val rect = coords.boundsInWindow()
+            val radiusPx = if (entry.isCircle) {
+                minOf(rect.width, rect.height) / 2f
+            } else {
+                entry.cornerRadiusPx
+            }
+            return MediaSourceBounds(
+                left = rect.left,
+                top = rect.top,
+                width = rect.width,
+                height = rect.height,
+                cornerRadiusPx = radiusPx.coerceAtLeast(0f),
+            ).takeIf { it.isValid }
+        }
+        return entry.bounds?.takeIf { it.isValid }
     }
 
     fun clearHiddenIfMatches(key: String?) {
@@ -133,6 +191,9 @@ fun Modifier.folioMediaTransitionAnchor(
 
     val token = remember { Any() }
     val density = LocalDensity.current
+    val cornerRadiusPx = remember(density, cornerRadiusDp) {
+        with(density) { cornerRadiusDp.toPx() }.coerceAtLeast(0f)
+    }
 
     DisposableEffect(registry, key, token) {
         onDispose {
@@ -143,24 +204,12 @@ fun Modifier.folioMediaTransitionAnchor(
     this
         .onGloballyPositioned { coords ->
             if (!coords.isAttached) return@onGloballyPositioned
-            val size = coords.size
-            if (size.width <= 0 || size.height <= 0) return@onGloballyPositioned
-            val rect = coords.boundsInWindow()
-            val radiusPx = if (isCircle) {
-                minOf(rect.width, rect.height) / 2f
-            } else {
-                with(density) { cornerRadiusDp.toPx() }
-            }
-            registry.updateBounds(
+            registry.updateAnchorCoordinates(
                 key = key,
                 token = token,
-                bounds = MediaSourceBounds(
-                    left = rect.left,
-                    top = rect.top,
-                    width = rect.width,
-                    height = rect.height,
-                    cornerRadiusPx = radiusPx.coerceAtLeast(0f),
-                ),
+                coordinates = coords,
+                cornerRadiusPx = cornerRadiusPx,
+                isCircle = isCircle,
             )
         }
         .graphicsLayer {

@@ -1,10 +1,7 @@
 package com.folio.feature.timeline
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,7 +48,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.folio.core.ui.FolioModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -87,9 +84,12 @@ import com.folio.core.ui.FolioCircleIconButton
 import com.folio.core.ui.FolioDesign
 import com.folio.core.ui.FolioHairlineDivider
 import com.folio.core.ui.FolioMotion
+import com.folio.core.ui.FolioPageStyle
+import com.folio.core.ui.FolioPredictiveLayer
 import com.folio.core.ui.FolioSheetHandle
 import com.folio.core.ui.FolioSheetHeader
 import com.folio.core.ui.FolioTactilePillButton
+import com.folio.core.ui.folioPageBackdrop
 import com.folio.core.ui.folioRaisedSurface
 import com.folio.core.ui.rememberFolioHaptics
 
@@ -122,8 +122,13 @@ fun FollowGroupManagerScreen(
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var showAddMembersSheet by remember { mutableStateOf(false) }
 
+    val detailCoverDepthState = remember { mutableFloatStateOf(0f) }
+    var retainedDetailGroup by remember { mutableStateOf<com.folio.core.network.TimelineGroup?>(null) }
     val activeDetailGroup = editorState.activeDetailGid?.let { gid ->
         state.groups.firstOrNull { it.gid == gid }
+    }
+    if (activeDetailGroup != null) {
+        retainedDetailGroup = activeDetailGroup
     }
 
     LaunchedEffect(editorState.activeDetailGid, state.groups) {
@@ -140,6 +145,11 @@ fun FollowGroupManagerScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .folioPageBackdrop(
+                    style = FolioPageStyle.PUSH,
+                    coverDepthProvider = { detailCoverDepthState.floatValue },
+                )
+                .background(tokens.canvas)
                 .statusBarsPadding()
                 .navigationBarsPadding(),
         ) {
@@ -327,12 +337,12 @@ fun FollowGroupManagerScreen(
                         val isDragging = group.gid == draggingGid
                         val liftScale by animateFloatAsState(
                             targetValue = if (isDragging) 1.03f else 1f,
-                            animationSpec = tween(160),
+                            animationSpec = FolioMotion.pressSpring(),
                             label = "groupLiftScale",
                         )
                         val liftElevation by animateDpAsState(
                             targetValue = if (isDragging) 12.dp else 0.dp,
-                            animationSpec = tween(160),
+                            animationSpec = FolioMotion.pressDpSpring(),
                             label = "groupLiftElevation",
                         )
                         val liftShadowPx = with(density) { liftElevation.toPx() }
@@ -376,16 +386,14 @@ fun FollowGroupManagerScreen(
         }
 
         // Level 2: Group Detail & Members
-        AnimatedVisibility(
+        FolioPredictiveLayer(
             visible = activeDetailGroup != null,
-            enter = FolioMotion.pushEnter(),
-            exit = FolioMotion.popExit(),
+            style = FolioPageStyle.PUSH,
+            backEnabled = !showAddMembersSheet && !showRenameDialog && !showDeleteConfirmDialog,
+            onDismiss = { viewModel.closeGroupMemberDetail() },
+            onCoverDepthChange = { detailCoverDepthState.floatValue = it },
         ) {
-            val detailGroup = activeDetailGroup ?: return@AnimatedVisibility
-            BackHandler(enabled = !showAddMembersSheet && !showRenameDialog && !showDeleteConfirmDialog) {
-                viewModel.closeGroupMemberDetail()
-            }
-
+            val detailGroup = retainedDetailGroup ?: return@FolioPredictiveLayer
             GroupMemberDetailLayer(
                 group = detailGroup,
                 editorState = editorState,
@@ -1030,7 +1038,7 @@ private fun AddGroupMembersSheet(
         }
     }
 
-    ModalBottomSheet(
+    FolioModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = tokens.canvas,

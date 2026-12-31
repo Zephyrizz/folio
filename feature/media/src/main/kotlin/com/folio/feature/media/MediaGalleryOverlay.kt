@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.SystemClock
 import android.view.ViewGroup
 import java.lang.ref.WeakReference
 import androidx.activity.compose.BackHandler
@@ -33,6 +34,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,6 +43,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
@@ -64,7 +68,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.folio.core.ui.FolioModalBottomSheet
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -73,9 +77,11 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,9 +90,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -115,7 +123,9 @@ import coil3.compose.AsyncImage
 import com.folio.core.network.WeiboMediaItem
 import com.folio.core.network.WeiboMediaType
 import com.folio.core.ui.FolioDesign
-import com.folio.core.ui.FolioEaseOut
+import com.folio.core.ui.FolioMotion
+import com.folio.core.ui.FolioPageTransitionMath
+import com.folio.core.ui.FolioPredictiveBackEffect
 import com.folio.core.ui.FolioGroupedCard
 import com.folio.core.ui.FolioGroupedRow
 import com.folio.core.ui.FolioSheetHandle
@@ -128,6 +138,7 @@ import com.folio.core.ui.computeDoubleTapZoom
 import com.folio.core.ui.computeDragBackdropAlpha
 import com.folio.core.ui.computeDragDismissScale
 import com.folio.core.ui.computeFittedRect
+import com.folio.core.ui.computeUltraLongLandingRect
 import com.folio.core.ui.folioRaisedSurface
 import com.folio.core.ui.lerpBounds
 import com.folio.core.ui.mediaTransitionKey
@@ -184,16 +195,32 @@ fun MediaGalleryOverlay(
     var transitionPhase by remember { mutableStateOf(MediaTransitionPhase.OPENING) }
     val openProgress = remember { Animatable(0f) }
     val closeProgress = remember { Animatable(0f) }
+    val predictiveBackReturnAnim = remember { Animatable(0f) }
+    var isDraggingPredictiveBack by remember { mutableStateOf(false) }
+    var livePredictiveProgress by remember { mutableFloatStateOf(0f) }
+    var predictiveBackReturnJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var recentCancelledBackProgress by remember { mutableFloatStateOf(0f) }
+    var recentCancelledBackFromRight by remember { mutableStateOf(false) }
+    var recentCancelledBackAtMs by remember { mutableLongStateOf(0L) }
+    var predictiveSwipeFromRight by remember { mutableStateOf(false) }
     var openSourceBounds by remember { mutableStateOf<MediaSourceBounds?>(null) }
     var closeStartBounds by remember { mutableStateOf<MediaSourceBounds?>(null) }
     var closeTargetBounds by remember { mutableStateOf<MediaSourceBounds?>(null) }
     var closeBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var closeStartBackdropAlpha by remember { mutableFloatStateOf(1f) }
+    var closeStartScale by remember { mutableFloatStateOf(1f) }
+    var closeStartTx by remember { mutableFloatStateOf(0f) }
+    var closeStartCornerDp by remember { mutableFloatStateOf(0f) }
     var rootOffset by remember { mutableStateOf(Offset.Zero) }
     var viewportWidthPx by remember { mutableFloatStateOf(0f) }
     var viewportHeightPx by remember { mutableFloatStateOf(0f) }
     val aspectRatios = remember { mutableStateMapOf<String, Float>() }
     val loadedBitmaps = remember { mutableMapOf<String, WeakReference<Bitmap>>() }
+    val longImageTopVisibleOffsets = remember { mutableStateMapOf<String, Float>() }
+    val ultraLongTopClearance = 60.dp
+    val ultraLongTopInsetPx = with(density) {
+        (WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + ultraLongTopClearance).toPx()
+    }
 
     val currentItem = items.getOrElse(pagerState.currentPage) { items.first() }
     val currentKey = mediaTransitionKey(currentItem.id, currentItem.thumbnailUrl)
@@ -217,6 +244,7 @@ fun MediaGalleryOverlay(
         dragOffset: Offset = Offset.Zero,
         dragScale: Float = 1f,
         startAlpha: Float = 1f,
+        startCornerDp: Float = 0f,
     ) {
         if (transitionPhase == MediaTransitionPhase.CLOSING) return
         showChrome = false
@@ -225,7 +253,8 @@ fun MediaGalleryOverlay(
         val targetItem = items.getOrElse(pagerState.currentPage) { items.first() }
         val targetKey = mediaTransitionKey(targetItem.id, targetItem.thumbnailUrl)
         val fitted = if (targetItem.isUltraLong && targetItem.type == WeiboMediaType.IMAGE) {
-            MediaSourceBounds(0f, 0f, viewportWidthPx, viewportHeightPx, 0f)
+            val visibleTopPx = longImageTopVisibleOffsets[targetItem.id] ?: ultraLongTopInsetPx
+            computeUltraLongLandingRect(viewportWidthPx, viewportHeightPx, visibleTopPx)
         } else {
             computeFittedRect(viewportWidthPx, viewportHeightPx, itemAspectRatio(targetItem))
         }
@@ -233,9 +262,17 @@ fun MediaGalleryOverlay(
             val openFraction = openProgress.value.coerceIn(0f, 1f)
             closeStartBounds = lerpBounds(openSourceBounds!!, fitted, openFraction)
             closeStartBackdropAlpha = openFraction
+            closeStartScale = 1f
+            closeStartTx = 0f
+            closeStartCornerDp = with(density) { (closeStartBounds?.cornerRadiusPx ?: 0f).toDp().value }
         } else {
+            val cornerPx = with(density) { startCornerDp.dp.toPx() }
             closeStartBounds = applyDragToBounds(fitted, dragOffset.x, dragOffset.y, dragScale)
+                .copy(cornerRadiusPx = cornerPx.coerceAtLeast(0f))
             closeStartBackdropAlpha = startAlpha.coerceIn(0f, 1f)
+            closeStartScale = dragScale
+            closeStartTx = dragOffset.x
+            closeStartCornerDp = startCornerDp.coerceAtLeast(0f)
         }
         val resolvedCloseBmp = loadedBitmaps[targetItem.id]?.get()?.takeUnless { it.isRecycled }
             ?: registry?.lookupPreviewBitmap(targetKey)
@@ -285,16 +322,13 @@ fun MediaGalleryOverlay(
             openProgress.snapTo(0f)
             openProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = 0.86f,
-                    stiffness = 380f,
-                ),
+                animationSpec = FolioMotion.mediaOpenSpring(),
             )
         } else {
             openProgress.snapTo(0f)
             openProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 220, easing = FolioEaseOut),
+                animationSpec = FolioMotion.fadeSpec(),
             )
         }
         if (transitionPhase == MediaTransitionPhase.OPENING) {
@@ -308,15 +342,12 @@ fun MediaGalleryOverlay(
             if (closeTargetBounds != null) {
                 closeProgress.animateTo(
                     targetValue = 1f,
-                    animationSpec = spring(
-                        dampingRatio = 0.88f,
-                        stiffness = 420f,
-                    ),
+                    animationSpec = FolioMotion.mediaCloseSpring(),
                 )
             } else {
                 closeProgress.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 190, easing = FolioEaseOut),
+                    animationSpec = FolioMotion.fadeSpec(),
                 )
             }
             registry?.hiddenKey = null
@@ -330,12 +361,85 @@ fun MediaGalleryOverlay(
         }
     }
 
-    BackHandler { requestAnimatedClose() }
+    FolioPredictiveBackEffect(
+        enabled = transitionPhase == MediaTransitionPhase.OPEN,
+        onProgress = { progress, fromRight, _ ->
+            if (transitionPhase != MediaTransitionPhase.OPEN) return@FolioPredictiveBackEffect
+            predictiveBackReturnJob?.cancel()
+            predictiveBackReturnJob = null
+            isDraggingPredictiveBack = true
+            predictiveSwipeFromRight = fromRight
+            val clamped = progress.coerceIn(0f, 1f)
+            livePredictiveProgress = clamped
+            if (clamped > 0.01f) {
+                recentCancelledBackProgress = 0f
+            }
+        },
+        onCancel = {
+            if (transitionPhase != MediaTransitionPhase.OPEN) return@FolioPredictiveBackEffect
+            val startP = livePredictiveProgress.coerceIn(0f, 1f)
+            recentCancelledBackProgress = startP
+            recentCancelledBackFromRight = predictiveSwipeFromRight
+            recentCancelledBackAtMs = SystemClock.uptimeMillis()
+            isDraggingPredictiveBack = false
+            livePredictiveProgress = 0f
+            predictiveBackReturnJob?.cancel()
+            predictiveBackReturnJob = scope.launch {
+                predictiveBackReturnAnim.snapTo(startP)
+                predictiveBackReturnAnim.animateTo(0f, FolioMotion.mediaDismissSpring())
+            }
+        },
+        onCommit = { _ ->
+            if (transitionPhase != MediaTransitionPhase.OPEN) return@FolioPredictiveBackEffect
+            predictiveBackReturnJob?.cancel()
+            predictiveBackReturnJob = null
+            val elapsed = SystemClock.uptimeMillis() - recentCancelledBackAtMs
+            val p = FolioPageTransitionMath.resolveCommitBackProgress(
+                isDragging = isDraggingPredictiveBack,
+                liveProgress = livePredictiveProgress,
+                returnAnimProgress = predictiveBackReturnAnim.value,
+                recentCancelledProgress = recentCancelledBackProgress,
+                elapsedSinceCancelMs = elapsed,
+            )
+            val fromRight = if (isDraggingPredictiveBack || predictiveBackReturnAnim.value >= recentCancelledBackProgress) {
+                predictiveSwipeFromRight
+            } else {
+                recentCancelledBackFromRight
+            }
+            isDraggingPredictiveBack = false
+            livePredictiveProgress = 0f
+            recentCancelledBackProgress = 0f
+            if (p > 0.01f) {
+                val scale = 1f - 0.16f * p
+                val dir = if (fromRight) -1f else 1f
+                val tx = dir * viewportWidthPx * 0.06f * p
+                val alpha = (1f - 0.65f * p).coerceIn(0f, 1f)
+                val cornerDp = 20f * p
+                requestAnimatedClose(
+                    dragOffset = Offset(tx, 0f),
+                    dragScale = scale,
+                    startAlpha = minOf(dragBackdropAlpha, alpha),
+                    startCornerDp = cornerDp,
+                )
+            } else {
+                requestAnimatedClose()
+            }
+        },
+    )
 
-    val backdropAlpha = when (transitionPhase) {
-        MediaTransitionPhase.OPENING -> openProgress.value.coerceIn(0f, 1f)
-        MediaTransitionPhase.OPEN -> dragBackdropAlpha
-        MediaTransitionPhase.CLOSING -> computeClosingBackdropAlpha(closeStartBackdropAlpha, closeProgress.value)
+    val predPProvider: () -> Float = {
+        if (transitionPhase == MediaTransitionPhase.OPEN) {
+            (if (isDraggingPredictiveBack) livePredictiveProgress else predictiveBackReturnAnim.value).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+    }
+    val backdropAlphaProvider: () -> Float = {
+        when (transitionPhase) {
+            MediaTransitionPhase.OPENING -> openProgress.value.coerceIn(0f, 1f)
+            MediaTransitionPhase.OPEN -> minOf(dragBackdropAlpha, 1f - 0.65f * predPProvider())
+            MediaTransitionPhase.CLOSING -> computeClosingBackdropAlpha(closeStartBackdropAlpha, closeProgress.value)
+        }
     }
 
     LaunchedEffect(activeSourceMid, currentItem.sourceText) {
@@ -362,7 +466,9 @@ fun MediaGalleryOverlay(
                 viewportWidthPx = coords.size.width.toFloat()
                 viewportHeightPx = coords.size.height.toFloat()
             }
-            .background(Color.Black.copy(alpha = backdropAlpha)),
+            .drawBehind {
+                drawRect(Color.Black.copy(alpha = backdropAlphaProvider()))
+            },
     ) {
         viewportWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         viewportHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
@@ -380,36 +486,101 @@ fun MediaGalleryOverlay(
         }
         val activeOpenBounds = openSourceBounds ?: syncOpenBounds
 
-        val fallbackContentScale = when {
-            transitionPhase == MediaTransitionPhase.OPENING && activeOpenBounds == null ->
-                0.90f + 0.10f * openProgress.value
-            transitionPhase == MediaTransitionPhase.CLOSING && closeTargetBounds == null ->
-                1f - 0.16f * closeProgress.value
-            else -> 1f
+        val fallbackContentScaleProvider: () -> Float = {
+            val cp = closeProgress.value.coerceIn(0f, 1f)
+            val predP = predPProvider()
+            when {
+                transitionPhase == MediaTransitionPhase.OPENING && activeOpenBounds == null ->
+                    0.90f + 0.10f * openProgress.value
+                transitionPhase == MediaTransitionPhase.OPEN && predP > 0f ->
+                    1f - 0.16f * predP
+                transitionPhase == MediaTransitionPhase.CLOSING && closeTargetBounds == null ->
+                    closeStartScale * (1f - 0.14f * cp)
+                else -> 1f
+            }
         }
-        val pagerAlpha = when {
-            transitionPhase == MediaTransitionPhase.OPENING && activeOpenBounds != null -> 0f
-            transitionPhase == MediaTransitionPhase.CLOSING && closeTargetBounds != null -> 0f
-            transitionPhase == MediaTransitionPhase.OPENING && activeOpenBounds == null ->
-                openProgress.value.coerceIn(0f, 1f)
-            transitionPhase == MediaTransitionPhase.CLOSING && closeTargetBounds == null ->
-                (1f - closeProgress.value).coerceIn(0f, 1f)
-            else -> 1f
+        val predTranslationXProvider: () -> Float = {
+            val cp = closeProgress.value.coerceIn(0f, 1f)
+            val predP = predPProvider()
+            when {
+                transitionPhase == MediaTransitionPhase.OPEN && predP > 0f ->
+                    (if (predictiveSwipeFromRight) -1f else 1f) * viewportWidthPx * 0.06f * predP
+                transitionPhase == MediaTransitionPhase.CLOSING && closeTargetBounds == null ->
+                    closeStartTx * (1f + 0.35f * cp)
+                else -> 0f
+            }
         }
+        val activeCornerDpProvider: () -> Float = {
+            val cp = closeProgress.value.coerceIn(0f, 1f)
+            val predP = predPProvider()
+            when {
+                transitionPhase == MediaTransitionPhase.OPEN && predP > 0.01f -> 20f * predP
+                transitionPhase == MediaTransitionPhase.CLOSING && closeTargetBounds == null ->
+                    closeStartCornerDp + (20f - closeStartCornerDp).coerceAtLeast(0f) * cp
+                else -> 0f
+            }
+        }
+        val pagerAlphaProvider: () -> Float = {
+            val cp = closeProgress.value.coerceIn(0f, 1f)
+            when {
+                transitionPhase == MediaTransitionPhase.OPENING && activeOpenBounds != null -> 0f
+                transitionPhase == MediaTransitionPhase.CLOSING && closeTargetBounds != null -> 0f
+                transitionPhase == MediaTransitionPhase.OPENING && activeOpenBounds == null ->
+                    openProgress.value.coerceIn(0f, 1f)
+                transitionPhase == MediaTransitionPhase.CLOSING && closeTargetBounds == null ->
+                    (1f - cp).coerceIn(0f, 1f)
+                else -> 1f
+            }
+        }
+        val pagerUserScrollEnabled by remember {
+            derivedStateOf {
+                transitionPhase == MediaTransitionPhase.OPEN &&
+                    activeScale <= 1.02f &&
+                    dismissProgress == 0f &&
+                    predPProvider() == 0f
+            }
+        }
+        val chromeVisibleBase by remember {
+            derivedStateOf {
+                transitionPhase == MediaTransitionPhase.OPEN &&
+                    showChrome &&
+                    dismissProgress < 0.05f &&
+                    predPProvider() < 0.05f
+            }
+        }
+        var lastCornerHalfDp by remember { mutableIntStateOf(-1) }
+        var cachedCornerShape by remember { mutableStateOf<RoundedCornerShape?>(null) }
 
         // Always keep HorizontalPager composed so the high-res image starts loading on frame 0
         // and hands off seamlessly with zero blank flash when the hero flight lands.
         HorizontalPager(
             state = pagerState,
-            userScrollEnabled = transitionPhase == MediaTransitionPhase.OPEN &&
-                activeScale <= 1.02f &&
-                dismissProgress == 0f,
+            userScrollEnabled = pagerUserScrollEnabled,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = fallbackContentScale
-                    scaleY = fallbackContentScale
-                    alpha = pagerAlpha
+                    val sc = fallbackContentScaleProvider()
+                    val cornerDp = activeCornerDpProvider()
+                    scaleX = sc
+                    scaleY = sc
+                    translationX = predTranslationXProvider()
+                    alpha = pagerAlphaProvider()
+                    if (cornerDp > 0.5f) {
+                        val halfDp = (cornerDp * 2f).toInt()
+                        val cornerShape = if (cachedCornerShape != null && lastCornerHalfDp == halfDp) {
+                            cachedCornerShape!!
+                        } else {
+                            RoundedCornerShape((halfDp / 2f).dp).also {
+                                lastCornerHalfDp = halfDp
+                                cachedCornerShape = it
+                            }
+                        }
+                        shape = cornerShape
+                        clip = true
+                    } else {
+                        shape = RectangleShape
+                        clip = false
+                    }
                 },
         ) { page ->
             val item = items[page]
@@ -452,13 +623,30 @@ fun MediaGalleryOverlay(
                 WeiboMediaType.IMAGE, WeiboMediaType.GIF -> {
                     val displayUrl = item.imageUrlForTier(imageQualityTier)
                     if (item.isUltraLong && item.type == WeiboMediaType.IMAGE) {
+                        val previewBmp = remember(item.id, item.thumbnailUrl) {
+                            registry?.lookupPreviewBitmap(mediaTransitionKey(item.id, item.thumbnailUrl))
+                        }
                         TiledLongImage(
                             url = displayUrl,
                             okHttpClient = okHttpClient,
                             onTap = { showChrome = !showChrome },
                             onLongPress = { actionMenuTarget = item },
                             onScaleChanged = { if (page == pagerState.currentPage) activeScale = it },
-                            topToolbarClearance = 60.dp,
+                            previewBitmap = previewBmp,
+                            onUserScrollDown = {
+                                if (page == pagerState.currentPage && showChrome) {
+                                    showChrome = false
+                                }
+                            },
+                            onUserScrollUp = {
+                                if (page == pagerState.currentPage && !showChrome) {
+                                    showChrome = true
+                                }
+                            },
+                            onVisibleTopOffsetPxChanged = { topPx ->
+                                longImageTopVisibleOffsets[item.id] = topPx
+                            },
+                            topToolbarClearance = ultraLongTopClearance,
                         )
                     } else {
                         ZoomableImagePage(
@@ -491,8 +679,9 @@ fun MediaGalleryOverlay(
 
         // Shared-element hero flight overlay (opening & closing using synchronous Bitmaps for zero black flash)
         if (transitionPhase == MediaTransitionPhase.OPENING && activeOpenBounds != null) {
-            val destRect = if (initItem.isUltraLong && initItem.type == WeiboMediaType.IMAGE) {
-                MediaSourceBounds(0f, 0f, viewportWidthPx, viewportHeightPx, 0f)
+            val isInitUltraLong = initItem.isUltraLong && initItem.type == WeiboMediaType.IMAGE
+            val destRect = if (isInitUltraLong) {
+                computeUltraLongLandingRect(viewportWidthPx, viewportHeightPx, ultraLongTopInsetPx)
             } else {
                 computeFittedRect(viewportWidthPx, viewportHeightPx, itemAspectRatio(initItem))
             }
@@ -501,6 +690,7 @@ fun MediaGalleryOverlay(
             val widthDp = with(density) { frameRect.width.toDp() }
             val heightDp = with(density) { frameRect.height.toDp() }
             val openBmp = remember(initKey) { registry?.lookupPreviewBitmap(initKey) }
+            val heroAlignment = if (isInitUltraLong) Alignment.TopCenter else Alignment.Center
             Box(
                 modifier = Modifier
                     .offset { IntOffset(frameRect.left.roundToInt(), frameRect.top.roundToInt()) }
@@ -512,6 +702,7 @@ fun MediaGalleryOverlay(
                         bitmap = openBmp.asImageBitmap(),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
+                        alignment = heroAlignment,
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
@@ -520,17 +711,20 @@ fun MediaGalleryOverlay(
                         model = thumbUrl,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
+                        alignment = heroAlignment,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
             }
         } else if (transitionPhase == MediaTransitionPhase.CLOSING && closeTargetBounds != null && closeStartBounds != null) {
             val targetItem = items.getOrElse(pagerState.currentPage) { items.first() }
+            val isTargetUltraLong = targetItem.isUltraLong && targetItem.type == WeiboMediaType.IMAGE
             val frameRect = lerpBounds(closeStartBounds!!, closeTargetBounds!!, closeProgress.value.coerceIn(0f, 1.05f))
             val cornerDp = with(density) { frameRect.cornerRadiusPx.toDp() }
             val widthDp = with(density) { frameRect.width.toDp() }
             val heightDp = with(density) { frameRect.height.toDp() }
             val snapCloseBmp = closeBitmap
+            val heroAlignment = if (isTargetUltraLong) Alignment.TopCenter else Alignment.Center
             Box(
                 modifier = Modifier
                     .offset { IntOffset(frameRect.left.roundToInt(), frameRect.top.roundToInt()) }
@@ -542,6 +736,7 @@ fun MediaGalleryOverlay(
                         bitmap = snapCloseBmp.asImageBitmap(),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
+                        alignment = heroAlignment,
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
@@ -550,6 +745,7 @@ fun MediaGalleryOverlay(
                         model = thumbUrl,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
+                        alignment = heroAlignment,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -558,9 +754,9 @@ fun MediaGalleryOverlay(
 
         // Top Floating Capsule Chrome (Braun OLED Dark)
         AnimatedVisibility(
-            visible = transitionPhase == MediaTransitionPhase.OPEN && showChrome && dismissProgress < 0.05f,
-            enter = fadeIn(androidx.compose.animation.core.tween(200, easing = FolioEaseOut)),
-            exit = fadeOut(androidx.compose.animation.core.tween(140, easing = FolioEaseOut)),
+            visible = chromeVisibleBase,
+            enter = FolioMotion.overlayControlsEnter(),
+            exit = FolioMotion.overlayControlsExit(),
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
             Row(
@@ -756,9 +952,9 @@ fun MediaGalleryOverlay(
         val hasBottomCaption = activeSourceMid != null && activeCaption.isNotBlank()
 
         AnimatedVisibility(
-            visible = transitionPhase == MediaTransitionPhase.OPEN && showChrome && dismissProgress < 0.05f && hasBottomCaption,
-            enter = fadeIn(androidx.compose.animation.core.tween(200, easing = FolioEaseOut)),
-            exit = fadeOut(androidx.compose.animation.core.tween(140, easing = FolioEaseOut)),
+            visible = chromeVisibleBase && hasBottomCaption,
+            enter = FolioMotion.overlayControlsEnter(),
+            exit = FolioMotion.overlayControlsExit(),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             Column(
@@ -816,7 +1012,7 @@ fun MediaGalleryOverlay(
         // Long-press / More iOS-style grouped Action Sheet (`UI_DESIGN_SPEC.md` §6.7)
         actionMenuTarget?.let { target ->
             val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-            ModalBottomSheet(
+            FolioModalBottomSheet(
                 onDismissRequest = { actionMenuTarget = null },
                 sheetState = sheetState,
                 containerColor = tokens.canvas,
@@ -1119,7 +1315,7 @@ private fun ZoomableImagePage(
                                 currentScale = scaleAnim.value,
                                 targetScale = 2.5f,
                             )
-                            val spec = spring<Float>(dampingRatio = 0.85f, stiffness = 420f)
+                            val spec = FolioMotion.mediaZoomSpring<Float>()
                             scope.launch {
                                 coroutineScope {
                                     launch { scaleAnim.animateTo(targetScale, spec) }
@@ -1198,7 +1394,7 @@ private fun ZoomableImagePage(
                                 viewportWidth = vpW,
                                 viewportHeight = vpH,
                             )
-                            val spec = spring<Float>(dampingRatio = 0.85f, stiffness = 420f)
+                            val spec = FolioMotion.mediaZoomSpring<Float>()
                             scope.launch {
                                 coroutineScope {
                                     launch { scaleAnim.animateTo(clampedScale, spec) }
@@ -1218,7 +1414,7 @@ private fun ZoomableImagePage(
                                     computeDragBackdropAlpha(curDragY, vpH),
                                 )
                             } else {
-                                val spec = spring<Float>(dampingRatio = 0.82f, stiffness = 420f)
+                                val spec = FolioMotion.mediaDismissSpring<Float>()
                                 scope.launch {
                                     coroutineScope {
                                         launch { dragXAnim.animateTo(0f, spec) }
@@ -1301,8 +1497,8 @@ private fun ZoomableImagePage(
 
             AnimatedVisibility(
                 visible = showLoadingIndicator && isOverlayOpen && dragYAnim.value <= 2f,
-                enter = fadeIn(tween(150, easing = FolioEaseOut)),
-                exit = fadeOut(tween(120, easing = FolioEaseOut)),
+                enter = FolioMotion.overlayControlsEnter(),
+                exit = FolioMotion.overlayControlsExit(),
             ) {
                 GalleryLoadingPill()
             }
@@ -1494,8 +1690,8 @@ private fun LivePhotoGalleryPage(
 
         AnimatedVisibility(
             visible = showLiveLoadingSpinner && isOverlayOpen,
-            enter = fadeIn(tween(150, easing = FolioEaseOut)),
-            exit = fadeOut(tween(120, easing = FolioEaseOut)),
+            enter = FolioMotion.overlayControlsEnter(),
+            exit = FolioMotion.overlayControlsExit(),
             modifier = Modifier.align(Alignment.Center),
         ) {
             GalleryLoadingPill()

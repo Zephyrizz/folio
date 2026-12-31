@@ -48,12 +48,14 @@ class FolioConfigBackupTest {
             galleryImageQuality = ImageViewQuality.ORIGINAL,
             saveOriginalImageByDefault = false,
             videoQualityPreference = VideoQualityPreference.STANDARD,
+            showMediaInfoBadges = true,
             defaultCommentSort = CommentSortPreference.TIME,
             showAuthorBadgeInComments = false,
             openLinksInExternalBrowser = true,
             showStatusDividers = false,
             hideHotTab = true,
             hapticsEnabled = false,
+            predictiveBackEnabled = false,
             homeSwipeMode = HomeSwipeMode.TOP_BAR,
             doubleTapTopBarRefresh = false,
             autoRefreshOnLaunch = false,
@@ -112,12 +114,14 @@ class FolioConfigBackupTest {
         assertEquals(ImageViewQuality.ORIGINAL.name, decrypted.preferences.galleryImageQuality)
         assertEquals(false, decrypted.preferences.saveOriginalImageByDefault)
         assertEquals(VideoQualityPreference.STANDARD.name, decrypted.preferences.videoQualityPreference)
+        assertEquals(true, decrypted.preferences.showMediaInfoBadges)
         assertEquals(CommentSortPreference.TIME.name, decrypted.preferences.defaultCommentSort)
         assertEquals(false, decrypted.preferences.showAuthorBadgeInComments)
         assertEquals(true, decrypted.preferences.openLinksInExternalBrowser)
         assertEquals(false, decrypted.preferences.showStatusDividers)
         assertEquals(true, decrypted.preferences.hideHotTab)
         assertEquals(false, decrypted.preferences.hapticsEnabled)
+        assertEquals(false, decrypted.preferences.predictiveBackEnabled)
         assertEquals(HomeSwipeMode.TOP_BAR.name, decrypted.preferences.homeSwipeMode)
         assertEquals(false, decrypted.preferences.doubleTapTopBarRefresh)
         assertEquals(false, decrypted.preferences.autoRefreshOnLaunch)
@@ -292,6 +296,7 @@ class FolioConfigBackupTest {
         assertEquals(true, decoded.preferences.showAuthorBadgeInComments)
         assertEquals(true, decoded.preferences.showStatusDividers)
         assertEquals(true, decoded.preferences.hapticsEnabled)
+        assertEquals(true, decoded.preferences.predictiveBackEnabled)
         assertEquals(UnreadBadgeStyle.DOT_ONLY.name, decoded.preferences.unreadBadgeStyle)
         assertEquals(HomeSwipeMode.BOTTOM_BAR.name, decoded.preferences.homeSwipeMode)
         assertEquals(UnreadBadgeCategory.defaultKeys(), decoded.preferences.unreadBadgeCategories)
