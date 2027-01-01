@@ -200,6 +200,7 @@ data class FolioUserPreferences(
     val lastSelectedTab: Int = 0,
     val selectedGroupId: String = "all_friends",
     val selectedGroupByAccount: Map<String, String> = emptyMap(),
+    val lastSeenLikeIdByAccount: Map<String, String> = emptyMap(),
     val recordBrowseHistory: Boolean = true,
     val detailSwipeTabsEnabled: Boolean = true,
     val showFastRepost: Boolean = false,
@@ -247,6 +248,12 @@ data class FolioUserPreferences(
             selectedGroupByAccount[uid]?.takeIf { it.isNotBlank() }?.let { return it }
         }
         return selectedGroupId
+    }
+
+    fun lastSeenLikeIdForAccount(accountUid: String?): String? {
+        val uid = accountUid?.trim().orEmpty()
+        if (uid.isEmpty()) return null
+        return lastSeenLikeIdByAccount[uid]?.takeIf { it.isNotBlank() }
     }
 
     companion object {
@@ -401,6 +408,9 @@ class FolioPreferencesRepository(
         val selectedGroupByAccount = prefs[KEY_SELECTED_GROUP_BY_ACCOUNT_JSON]
             ?.let { raw -> runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull() }
             .orEmpty()
+        val lastSeenLikeIdByAccount = prefs[KEY_LAST_SEEN_LIKE_BY_ACCOUNT_JSON]
+            ?.let { raw -> runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull() }
+            .orEmpty()
 
         FolioUserPreferences(
             themeMode = themeMode,
@@ -422,6 +432,7 @@ class FolioPreferencesRepository(
             lastSelectedTab = (prefs[KEY_LAST_TAB] ?: 0).coerceIn(0, 2),
             selectedGroupId = prefs[KEY_SELECTED_GROUP] ?: "all_friends",
             selectedGroupByAccount = selectedGroupByAccount,
+            lastSeenLikeIdByAccount = lastSeenLikeIdByAccount,
             recordBrowseHistory = prefs[KEY_RECORD_BROWSE_HISTORY] ?: true,
             detailSwipeTabsEnabled = prefs[KEY_DETAIL_SWIPE_TABS] ?: true,
             showFastRepost = prefs[KEY_SHOW_FAST_REPOST] ?: false,
@@ -680,6 +691,20 @@ class FolioPreferencesRepository(
         context.folioDataStore.edit { it[KEY_LAST_NOTIFIED_UNREAD] = fingerprint }
     }
 
+    suspend fun setLastSeenLikeId(accountUid: String, likeId: String) {
+        val cleanUid = accountUid.trim()
+        val cleanId = likeId.trim()
+        if (cleanUid.isEmpty() || cleanId.isEmpty()) return
+        context.folioDataStore.edit { prefs ->
+            val currentMap = prefs[KEY_LAST_SEEN_LIKE_BY_ACCOUNT_JSON]
+                ?.let { raw -> runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull() }
+                .orEmpty()
+                .toMutableMap()
+            currentMap[cleanUid] = cleanId
+            prefs[KEY_LAST_SEEN_LIKE_BY_ACCOUNT_JSON] = json.encodeToString(currentMap)
+        }
+    }
+
     suspend fun setAccentPreset(preset: AccentPreset) {
         context.folioDataStore.edit { it[KEY_ACCENT_PRESET] = preset.name }
     }
@@ -836,6 +861,7 @@ class FolioPreferencesRepository(
         private val KEY_LAST_TAB = intPreferencesKey("last_selected_tab")
         private val KEY_SELECTED_GROUP = stringPreferencesKey("selected_group_id")
         private val KEY_SELECTED_GROUP_BY_ACCOUNT_JSON = stringPreferencesKey("selected_group_by_account_json")
+        private val KEY_LAST_SEEN_LIKE_BY_ACCOUNT_JSON = stringPreferencesKey("last_seen_like_by_account_json")
         private val KEY_DRAWER_ITEMS_JSON = stringPreferencesKey("drawer_items_json")
         private val KEY_MINE_MENU_ITEMS_JSON = stringPreferencesKey("mine_menu_items_json")
         private val KEY_RECORD_BROWSE_HISTORY = booleanPreferencesKey("record_browse_history")

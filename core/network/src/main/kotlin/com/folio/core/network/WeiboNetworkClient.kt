@@ -1730,6 +1730,44 @@ class WeiboNetworkClient(
         allowRiskRetry: Boolean = false,
         notifyOnExpired: Boolean = false,
     ): NetworkResult<UnreadCountSummary> {
+        if (connectivityMonitor != null && !connectivityMonitor.isCurrentlyOnline()) {
+            return NetworkResult.Failure(
+                MappedWeiboError("NO_NETWORK", "当前无网络连接", WeiboErrorCategory.NO_NETWORK),
+            )
+        }
+
+        // Primary: `rm.api.weibo.com/2/remind/push_count.json` returns all interaction & 1v1 DM counters in one shot.
+        val pushCountResult = withContext(Dispatchers.IO) {
+            try {
+                val response = remindApi.getPushCount()
+                val raw = (response.body() ?: response.errorBody())?.string().orEmpty()
+                if (response.isSuccessful && raw.isNotBlank()) {
+                    val summary = WeiboJsonParser.parsePushCountUnreadSummary(raw)
+                    if (summary != null) {
+                        Log.d(
+                            "FolioUnread",
+                            "push_count ok cmt=${summary.cmt} mentionS=${summary.mentionStatus} " +
+                                "mentionC=${summary.mentionCmt} att=${summary.attitude} " +
+                                "fol=${summary.follower} dm=${summary.dm} dmPub=${summary.dmPublic}",
+                        )
+                        return@withContext NetworkResult.Success(summary, raw)
+                    }
+                    Log.w("FolioUnread", "push_count parse failed http=${response.code()} len=${raw.length}")
+                } else {
+                    Log.w("FolioUnread", "push_count http=${response.code()} blank=${raw.isBlank()}")
+                }
+                null
+            } catch (e: IOException) {
+                Log.w("FolioUnread", "push_count io error: ${e.message}")
+                null
+            } catch (t: Throwable) {
+                Log.w("FolioUnread", "push_count error: ${t.message}")
+                null
+            }
+        }
+        if (pushCountResult != null) return pushCountResult
+
+        // Fallback to legacy mobile/web endpoints (both deprecated on some accounts/regions).
         val mobileRes = executeGuarded(
             allowRiskRetry = allowRiskRetry,
             notifyOnExpired = notifyOnExpired,

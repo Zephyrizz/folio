@@ -45,6 +45,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -124,6 +125,11 @@ internal fun computeCommentCapsuleBottomDockPx(
     }
     return maxOf(imeBottomPx, navBarBottomPx)
 }
+
+internal fun shouldHideKeyboardOnCapsuleCollapse(
+    wasExpanded: Boolean,
+    isExpanded: Boolean,
+): Boolean = wasExpanded && !isExpanded
 
 /**
  * Formats the single-line collapsed capsule text and whether it represents a preserved draft.
@@ -258,10 +264,25 @@ fun FolioCommentCapsuleOverlay(
             }
     }
 
+    var wasExpanded by remember { mutableStateOf(expanded) }
     LaunchedEffect(expanded) {
         if (!expanded) {
             showEmojiPanel = false
             holdEmojiSlotUntilImeRises = false
+            if (shouldHideKeyboardOnCapsuleCollapse(wasExpanded = wasExpanded, isExpanded = expanded)) {
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
+            }
+        }
+        wasExpanded = expanded
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (currentExpanded) {
+                runCatching { focusManager.clearFocus(force = true) }
+                keyboardController?.hide()
+            }
         }
     }
 

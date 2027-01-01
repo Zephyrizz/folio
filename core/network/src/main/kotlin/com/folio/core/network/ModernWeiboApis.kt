@@ -195,7 +195,7 @@ interface WeiboMobileWebApi {
         @Query("page") page: Int = 1,
     ): Response<ResponseBody>
 
-    @GET("api/remind/unread_count")
+    @GET("api/remind/unread")
     suspend fun getUnreadCount(): Response<ResponseBody>
 
     @GET("api/favorites/list")

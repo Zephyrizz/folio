@@ -47,6 +47,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -56,8 +57,11 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.folio.core.database.AccentPreset
 import com.folio.core.database.BlacklistRuleEntity
@@ -296,6 +300,34 @@ class MainActivity : ComponentActivity() {
             val notifPermissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission(),
             ) { /* optional notification permission */ }
+            val lifecycleOwner = LocalLifecycleOwner.current
+            var promptedNotifPermission by rememberSaveable { mutableStateOf(false) }
+
+            LaunchedEffect(lifecycleOwner, timelineViewModel) {
+                lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    timelineViewModel.refreshUnreadCountsIfStale(minIntervalMs = 15_000L)
+                    while (true) {
+                        delay(60_000L)
+                        timelineViewModel.refreshUnreadCountsIfStale(minIntervalMs = 55_000L)
+                    }
+                }
+            }
+
+            LaunchedEffect(prefs.unreadPollingEnabled, timelineState.activeAccount?.uid) {
+                if (
+                    prefs.unreadPollingEnabled &&
+                    timelineState.activeAccount != null &&
+                    !promptedNotifPermission &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.POST_NOTIFICATIONS,
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    promptedNotifPermission = true
+                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
 
             var showDiagnosticsHub by remember { mutableStateOf(false) }
             var showM05Diagnostics by remember { mutableStateOf(false) }
@@ -1286,7 +1318,11 @@ class MainActivity : ComponentActivity() {
                                                     imageQualityTier = effectiveImageTier,
                                                     saveOriginalByDefault = prefs.saveOriginalImageByDefault,
                                                     okHttpClient = appContainer.networkClient.imageOkHttpClient,
-                                                    onOpenVideo = { video -> timelineViewModel.openVideo(video, skipOpenTransition = true) },
+                                                    onOpenVideo = { video ->
+                                                        if (timelineViewModel.openVideo(video, skipOpenTransition = true)) {
+                                                            dismiss()
+                                                        }
+                                                    },
                                                     onDismiss = dismiss,
                                                 )
                                             },

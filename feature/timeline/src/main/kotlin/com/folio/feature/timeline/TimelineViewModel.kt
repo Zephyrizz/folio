@@ -18,11 +18,13 @@ import com.folio.core.database.FolioUserPreferences
 import com.folio.core.database.StatusHistoryDao
 import com.folio.core.database.StatusHistoryEntity
 import com.folio.core.database.ThemeMode
+import com.folio.core.database.UnreadBadgeCategory
 import com.folio.core.database.UserHistoryDao
 import com.folio.core.database.UserHistoryEntity
 import com.folio.core.network.CommentSortMode
 import com.folio.core.network.DirectMessageConversation
 import com.folio.core.network.HotSearchItem
+import com.folio.core.network.LocalLikeUnreadEvaluator
 import com.folio.core.network.MessageCategory
 import com.folio.core.network.MessageNoticeItem
 import com.folio.core.network.NetworkConnectivityMonitor
@@ -70,7 +72,12 @@ enum class HomeTab(val index: Int, val label: String) {
 }
 
 sealed class TimelineUiEffect {
-    data class ScrollToTop(val tabIndex: Int, val animate: Boolean) : TimelineUiEffect()
+    data class ScrollToTop(
+        val tabIndex: Int,
+        val animate: Boolean,
+        val noticeCategory: MessageCategory? = null,
+        val isDmSubTab: Boolean = false,
+    ) : TimelineUiEffect()
     data class RestoreScroll(val tabIndex: Int, val index: Int, val offset: Int) : TimelineUiEffect()
     data class PreserveScrollAfterPrepend(val tabIndex: Int, val prependedCount: Int) : TimelineUiEffect()
     data class ShowMessage(val text: String) : TimelineUiEffect()
@@ -96,13 +103,19 @@ data class HomeUiState(
     val preferences: FolioUserPreferences = FolioUserPreferences(),
     val groups: List<TimelineGroup> = listOf(TimelineGroup.DEFAULT_ALL, TimelineGroup.DEFAULT_UNREAD),
     val currentGroup: TimelineGroup = TimelineGroup.DEFAULT_ALL,
-    val messageCategory: MessageCategory = MessageCategory.AT_STATUS,
+    val messageCategory: MessageCategory = MessageCategory.RECEIVED_COMMENT,
+    val commentSubCategory: MessageCategory = MessageCategory.RECEIVED_COMMENT,
+    val mentionSubCategory: MessageCategory = MessageCategory.AT_STATUS,
     val unreadSummary: UnreadCountSummary = UnreadCountSummary(),
     val hotSearches: List<HotSearchItem> = emptyList(),
     val weiboFeed: TabFeedUiState = TabFeedUiState(),
     val messageFeed: TabFeedUiState = TabFeedUiState(),
-    val messageNoticeFeed: MessageNoticeFeedUiState = MessageNoticeFeedUiState(),
+    val messageNoticeFeeds: Map<MessageCategory, MessageNoticeFeedUiState> = emptyMap(),
     val hotFeed: TabFeedUiState = TabFeedUiState(),
+    val inlineReplyNotice: MessageNoticeItem? = null,
+    val inlineReplyText: String = "",
+    val inlineReplyAlsoRepost: Boolean = false,
+    val isSubmittingInlineReply: Boolean = false,
     val blacklistRules: List<BlacklistRuleEntity> = emptyList(),
     val draftCount: Int = 0,
     val isOnline: Boolean = true,
@@ -139,6 +152,9 @@ data class HomeUiState(
 ) {
     val visibleGroups: List<TimelineGroup>
         get() = groups.filterNot { it.isHidden }.ifEmpty { listOf(TimelineGroup.DEFAULT_ALL) }
+
+    val messageNoticeFeed: MessageNoticeFeedUiState
+        get() = messageNoticeFeeds[messageCategory] ?: MessageNoticeFeedUiState()
 }
 
 data class GroupEditorUiState(
@@ -180,7 +196,7 @@ class TimelineViewModel(
 
     private val rawWeiboStatuses = MutableStateFlow<List<WeiboStatus>>(emptyList())
     private val rawMessageStatuses = MutableStateFlow<List<WeiboStatus>>(emptyList())
-    private val rawMessageNotices = MutableStateFlow<List<MessageNoticeItem>>(emptyList())
+    private val rawMessageNoticesByCategory = MutableStateFlow<Map<MessageCategory, List<MessageNoticeItem>>>(emptyMap())
     private val rawHotStatuses = MutableStateFlow<List<WeiboStatus>>(emptyList())
 
     private val _uiState = MutableStateFlow(HomeUiState())
@@ -197,6 +213,9 @@ class TimelineViewModel(
 
     private var lastObservedAccountUid: String? = null
     private var initialRestoreCompleted = false
+    private var lastUnreadRefreshAtMs: Long = 0L
+    private var lastLikeProbeAtMs: Long = 0L
+    private var localLikeUnreadCount: Int = 0
 
     init {
         observePreferencesAndLocalTables()
@@ -223,10 +242,16 @@ class TimelineViewModel(
                             loadState = PageLoadState.EMPTY,
                             requiresLogin = true,
                         ),
-                        messageNoticeFeed = MessageNoticeFeedUiState(
-                            loadState = PageLoadState.EMPTY,
-                            requiresLogin = true,
+                        messageNoticeFeeds = mapOf(
+                            MessageCategory.RECEIVED_COMMENT to MessageNoticeFeedUiState(
+                                loadState = PageLoadState.EMPTY,
+                                requiresLogin = true,
+                            ),
                         ),
+                        inlineReplyNotice = null,
+                        inlineReplyText = "",
+                        inlineReplyAlsoRepost = false,
+                        isSubmittingInlineReply = false,
                     )
                 }
             }
@@ -344,12 +369,23 @@ class TimelineViewModel(
                         lastObservedAccountUid = newUid
                         scrollMemory.clearAll()
                         _dmState.value = DirectMessageTabUiState()
+                        rawMessageNoticesByCategory.value = emptyMap()
+                        lastLikeProbeAtMs = 0L
+                        localLikeUnreadCount = 0
                         if (newUid != null) {
+                            _uiState.update {
+                                it.copy(
+                                    messageNoticeFeeds = emptyMap(),
+                                    inlineReplyNotice = null,
+                                    inlineReplyText = "",
+                                    inlineReplyAlsoRepost = false,
+                                    isSubmittingInlineReply = false,
+                                )
+                            }
                             loadAccountFeedAndGroups(newUid, allowNetwork = true)
                         } else {
                             rawWeiboStatuses.value = emptyList()
                             rawMessageStatuses.value = emptyList()
-                            rawMessageNotices.value = emptyList()
                             _uiState.update {
                                 it.copy(
                                     groups = listOf(TimelineGroup.DEFAULT_ALL, TimelineGroup.DEFAULT_UNREAD),
@@ -357,7 +393,16 @@ class TimelineViewModel(
                                     unreadSummary = UnreadCountSummary(),
                                     weiboFeed = TabFeedUiState(loadState = PageLoadState.EMPTY, requiresLogin = true),
                                     messageFeed = TabFeedUiState(loadState = PageLoadState.EMPTY, requiresLogin = true),
-                                    messageNoticeFeed = MessageNoticeFeedUiState(loadState = PageLoadState.EMPTY, requiresLogin = true),
+                                    messageNoticeFeeds = mapOf(
+                                        MessageCategory.RECEIVED_COMMENT to MessageNoticeFeedUiState(
+                                            loadState = PageLoadState.EMPTY,
+                                            requiresLogin = true,
+                                        ),
+                                    ),
+                                    inlineReplyNotice = null,
+                                    inlineReplyText = "",
+                                    inlineReplyAlsoRepost = false,
+                                    isSubmittingInlineReply = false,
                                 )
                             }
                         }
@@ -419,12 +464,174 @@ class TimelineViewModel(
         }
     }
 
-    fun refreshUnreadCounts() {
+    private fun currentLocalDmUnreadCount(): Int {
+        val list = _dmState.value.dmList
+        return list.conversations.sumOf { it.unreadCount.coerceAtLeast(0) } +
+            list.strangerFolderUnread.coerceAtLeast(0)
+    }
+
+    private fun isCurrentlyViewingLikesTab(): Boolean =
+        _uiState.value.selectedTab == HomeTab.MESSAGE &&
+            _dmState.value.selectedSubTab == NotificationSubTab.NOTICES &&
+            _uiState.value.messageCategory == MessageCategory.LIKES
+
+    private fun markLikesSeen(items: List<MessageNoticeItem>) {
+        val topId = items.firstOrNull()?.id?.takeIf { it.isNotBlank() }
+        val uid = _uiState.value.activeAccount?.uid ?: networkClient.sessionStore.snapshot.value.uid
+        val hadLocalUnread = localLikeUnreadCount > 0
+        localLikeUnreadCount = 0
+        if (hadLocalUnread) {
+            _uiState.update { state ->
+                state.copy(unreadSummary = state.unreadSummary.copy(attitude = 0))
+            }
+        }
+        if (!uid.isNullOrBlank() && topId != null) {
+            viewModelScope.launch {
+                preferencesRepository.setLastSeenLikeId(uid, topId)
+            }
+        }
+    }
+
+    fun refreshUnreadCounts(allowLocalLikeProbe: Boolean = true) {
         if (_uiState.value.activeAccount == null && !networkClient.sessionStore.snapshot.value.loggedIn) return
+        lastUnreadRefreshAtMs = System.currentTimeMillis()
         viewModelScope.launch {
             val res = timelineRepository.fetchUnreadCounts()
             if (res is NetworkResult.Success) {
-                _uiState.update { it.copy(unreadSummary = res.data) }
+                val serverSummary = res.data
+                _uiState.update { state ->
+                    state.copy(
+                        unreadSummary = serverSummary.copy(
+                            attitude = maxOf(serverSummary.attitude, localLikeUnreadCount),
+                        ),
+                    )
+                }
+
+                val prefs = _uiState.value.preferences
+                val uid = _uiState.value.activeAccount?.uid ?: networkClient.sessionStore.snapshot.value.uid
+                val likeEnabled = UnreadBadgeCategory.LIKE.key in prefs.unreadBadgeCategories
+                val now = System.currentTimeMillis()
+                if (
+                    allowLocalLikeProbe &&
+                    likeEnabled &&
+                    serverSummary.attitude == 0 &&
+                    !uid.isNullOrBlank() &&
+                    !isCurrentlyViewingLikesTab() &&
+                    (now - lastLikeProbeAtMs >= 45_000L)
+                ) {
+                    lastLikeProbeAtMs = now
+                    val likeRes = timelineRepository.fetchMessageNotices(MessageCategory.LIKES, page = 1)
+                    if (likeRes is NetworkResult.Success) {
+                        val rules = _uiState.value.blacklistRules
+                        val filteredLikes = likeRes.data.items.filter { item ->
+                            val st = item.targetStatus
+                            if (st != null) BlacklistFilterEngine.filter(listOf(st), rules).isNotEmpty() else true
+                        }
+                        val eval = LocalLikeUnreadEvaluator.evaluate(
+                            items = filteredLikes,
+                            lastSeenLikeId = prefs.lastSeenLikeIdForAccount(uid),
+                        )
+                        eval.baselineIdToPersist?.let { baselineId ->
+                            preferencesRepository.setLastSeenLikeId(uid, baselineId)
+                        }
+                        localLikeUnreadCount = eval.unreadCount
+                        _uiState.update { state ->
+                            val mergedSummary = state.unreadSummary.copy(
+                                attitude = maxOf(serverSummary.attitude, eval.unreadCount),
+                            )
+                            val existingLikeFeed = state.messageNoticeFeeds[MessageCategory.LIKES]
+                            val shouldPrewarm = eval.unreadCount > 0 ||
+                                existingLikeFeed == null ||
+                                existingLikeFeed.items.isEmpty()
+                            val nextFeeds = if (shouldPrewarm) {
+                                rawMessageNoticesByCategory.update { it + (MessageCategory.LIKES to filteredLikes) }
+                                updateCategoryFeedMap(state.messageNoticeFeeds, MessageCategory.LIKES) {
+                                    it.copy(
+                                        loadState = if (filteredLikes.isEmpty()) PageLoadState.EMPTY else PageLoadState.CONTENT,
+                                        items = filteredLikes,
+                                        isRefreshing = false,
+                                        hasMore = likeRes.data.hasMore,
+                                        nextPage = likeRes.data.nextPage,
+                                        nextMaxId = likeRes.data.nextMaxId,
+                                        errorMessage = null,
+                                        requiresLogin = false,
+                                    )
+                                }
+                            } else {
+                                state.messageNoticeFeeds
+                            }
+                            state.copy(
+                                unreadSummary = mergedSummary,
+                                messageNoticeFeeds = nextFeeds,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun refreshUnreadCountsIfStale(minIntervalMs: Long = 15_000L) {
+        if (_uiState.value.activeAccount == null && !networkClient.sessionStore.snapshot.value.loggedIn) return
+        if (System.currentTimeMillis() - lastUnreadRefreshAtMs < minIntervalMs) return
+        refreshUnreadCounts()
+    }
+
+    private fun applyMessageCategorySelection(state: HomeUiState, category: MessageCategory): HomeUiState =
+        when (category) {
+            MessageCategory.RECEIVED_COMMENT,
+            MessageCategory.SENT_COMMENT,
+            -> state.copy(messageCategory = category, commentSubCategory = category)
+
+            MessageCategory.AT_STATUS,
+            MessageCategory.AT_COMMENT,
+            -> state.copy(messageCategory = category, mentionSubCategory = category)
+
+            else -> state.copy(messageCategory = category)
+        }
+
+    private fun enterMessageTabWithSmartLanding(forceRefreshIfCached: Boolean = false) {
+        val currentState = _uiState.value
+        val dest = resolveSmartNotificationDestination(
+            currentSubTab = _dmState.value.selectedSubTab,
+            currentCategory = currentState.messageCategory,
+            unread = currentState.unreadSummary,
+            localDmUnreadCount = currentLocalDmUnreadCount(),
+            enabledBadgeCategories = currentState.preferences.unreadBadgeCategories,
+        )
+        if (dest.subTab == NotificationSubTab.DIRECT_MESSAGES) {
+            _dmState.update { it.copy(selectedSubTab = NotificationSubTab.DIRECT_MESSAGES) }
+            val hasCachedDm = _dmState.value.dmList.conversations.isNotEmpty()
+            if (dest.hasTargetUnread) {
+                viewModelScope.launch {
+                    _effects.emit(TimelineUiEffect.ScrollToTop(HomeTab.MESSAGE.index, animate = true, isDmSubTab = true))
+                }
+                refreshDirectMessages(showRefreshSpinner = hasCachedDm)
+            } else if (forceRefreshIfCached || !hasCachedDm) {
+                refreshDirectMessages(showRefreshSpinner = forceRefreshIfCached && hasCachedDm)
+            }
+        } else {
+            _dmState.update { it.copy(selectedSubTab = NotificationSubTab.NOTICES) }
+            _uiState.update { applyMessageCategorySelection(it, dest.category) }
+            val cachedItems = rawMessageNoticesByCategory.value[dest.category].orEmpty()
+            if (dest.hasTargetUnread) {
+                viewModelScope.launch {
+                    _effects.emit(
+                        TimelineUiEffect.ScrollToTop(
+                            HomeTab.MESSAGE.index,
+                            animate = true,
+                            noticeCategory = dest.category,
+                        ),
+                    )
+                }
+                refreshMessageTab(showRefreshSpinner = cachedItems.isNotEmpty(), category = dest.category)
+            } else if (forceRefreshIfCached || cachedItems.isEmpty()) {
+                refreshMessageTab(
+                    showRefreshSpinner = forceRefreshIfCached && cachedItems.isNotEmpty(),
+                    category = dest.category,
+                )
+            } else if (dest.category == MessageCategory.LIKES) {
+                markLikesSeen(cachedItems)
             }
         }
     }
@@ -436,13 +643,7 @@ class TimelineViewModel(
             viewModelScope.launch { preferencesRepository.setLastSelectedTab(target.index) }
             when (target) {
                 HomeTab.WEIBO -> if (rawWeiboStatuses.value.isEmpty()) refreshWeiboTab()
-                HomeTab.MESSAGE -> {
-                    if (_dmState.value.selectedSubTab == NotificationSubTab.DIRECT_MESSAGES) {
-                        refreshDirectMessages(showRefreshSpinner = _dmState.value.dmList.conversations.isNotEmpty())
-                    } else {
-                        refreshMessageTab(showRefreshSpinner = rawMessageNotices.value.isNotEmpty())
-                    }
-                }
+                HomeTab.MESSAGE -> enterMessageTabWithSmartLanding(forceRefreshIfCached = true)
                 HomeTab.HOT -> if (rawHotStatuses.value.isEmpty()) refreshHotTab()
             }
         }
@@ -482,15 +683,7 @@ class TimelineViewModel(
             }
             when (tab) {
                 HomeTab.WEIBO -> if (rawWeiboStatuses.value.isEmpty()) refreshWeiboTab()
-                HomeTab.MESSAGE -> {
-                    if (_dmState.value.selectedSubTab == NotificationSubTab.DIRECT_MESSAGES) {
-                        if (_dmState.value.dmList.conversations.isEmpty()) {
-                            refreshDirectMessages(showRefreshSpinner = false)
-                        }
-                    } else if (rawMessageNotices.value.isEmpty()) {
-                        refreshMessageTab()
-                    }
-                }
+                HomeTab.MESSAGE -> enterMessageTabWithSmartLanding(forceRefreshIfCached = false)
                 HomeTab.HOT -> if (rawHotStatuses.value.isEmpty()) refreshHotTab()
             }
         }
@@ -515,18 +708,56 @@ class TimelineViewModel(
     fun onTopBarTitleTap() {
         when (_uiState.value.selectedTab) {
             HomeTab.WEIBO -> _uiState.update { it.copy(showGroupPicker = true) }
-            HomeTab.MESSAGE -> {
-                val all = MessageCategory.entries
-                val next = all[(_uiState.value.messageCategory.ordinal + 1) % all.size]
-                selectMessageCategory(next)
-            }
+            HomeTab.MESSAGE -> Unit // Category cycling removed; use 4-slot bar & sub-filter popover
             HomeTab.HOT -> Unit // Disabled on Hot tab per `01` §2.1
         }
     }
 
+    fun selectPrimaryNotificationTab(tab: NotificationPrimaryTab) {
+        val state = _uiState.value
+        val target = when (tab) {
+            NotificationPrimaryTab.COMMENTS -> state.commentSubCategory
+            NotificationPrimaryTab.MENTIONS -> state.mentionSubCategory
+            NotificationPrimaryTab.LIKES -> MessageCategory.LIKES
+            NotificationPrimaryTab.FOLLOWERS -> MessageCategory.NEW_FOLLOWERS
+        }
+        selectMessageCategory(target)
+    }
+
     fun selectMessageCategory(category: MessageCategory) {
-        _uiState.update { it.copy(messageCategory = category) }
-        refreshMessageTab()
+        val state = _uiState.value
+        _uiState.update { applyMessageCategorySelection(it, category) }
+        val existingFeed = state.messageNoticeFeeds[category]
+        val hasUnread = unreadCountForCategory(
+            category = category,
+            unread = state.unreadSummary,
+            enabledBadgeCategories = state.preferences.unreadBadgeCategories,
+        ) > 0
+        if (hasUnread) {
+            viewModelScope.launch {
+                _effects.emit(
+                    TimelineUiEffect.ScrollToTop(
+                        HomeTab.MESSAGE.index,
+                        animate = true,
+                        noticeCategory = category,
+                    ),
+                )
+            }
+            refreshMessageTab(
+                showRefreshSpinner = existingFeed?.items?.isNotEmpty() == true,
+                category = category,
+            )
+            return
+        }
+        val shouldFetch = existingFeed == null ||
+            existingFeed.loadState == PageLoadState.LOADING ||
+            existingFeed.loadState == PageLoadState.SERVICE_ERROR ||
+            existingFeed.loadState == PageLoadState.NO_NETWORK
+        if (shouldFetch) {
+            refreshMessageTab(showRefreshSpinner = false, category = category)
+        } else if (category == MessageCategory.LIKES) {
+            markLikesSeen(existingFeed.items)
+        }
     }
 
     fun selectGroup(group: TimelineGroup) {
@@ -594,6 +825,9 @@ class TimelineViewModel(
                 )
             }
             return
+        }
+        if (showRefreshSpinner) {
+            refreshUnreadCountsIfStale(minIntervalMs = 10_000L)
         }
 
         if (!connectivityMonitor.isCurrentlyOnline() && rawWeiboStatuses.value.isEmpty()) {
@@ -685,20 +919,26 @@ class TimelineViewModel(
         }
     }
 
-    fun refreshMessageTab(showRefreshSpinner: Boolean = false) {
+    fun refreshMessageTab(
+        showRefreshSpinner: Boolean = false,
+        category: MessageCategory = _uiState.value.messageCategory,
+    ) {
+        val requestCategory = category
         if (_uiState.value.activeAccount == null && !networkClient.sessionStore.snapshot.value.loggedIn) {
             rawMessageStatuses.value = emptyList()
-            rawMessageNotices.value = emptyList()
+            rawMessageNoticesByCategory.value = emptyMap()
             _uiState.update {
                 it.copy(
                     messageFeed = TabFeedUiState(
                         loadState = PageLoadState.EMPTY,
                         requiresLogin = true,
                     ),
-                    messageNoticeFeed = MessageNoticeFeedUiState(
-                        loadState = PageLoadState.EMPTY,
-                        requiresLogin = true,
-                    ),
+                    messageNoticeFeeds = updateCategoryFeedMap(it.messageNoticeFeeds, requestCategory) {
+                        MessageNoticeFeedUiState(
+                            loadState = PageLoadState.EMPTY,
+                            requiresLogin = true,
+                        )
+                    },
                 )
             }
             return
@@ -706,56 +946,73 @@ class TimelineViewModel(
         refreshUnreadCounts()
         viewModelScope.launch {
             _uiState.update { state ->
-                val hasNoticeContent = state.messageNoticeFeed.items.isNotEmpty()
+                val currentFeed = state.messageNoticeFeeds[requestCategory] ?: MessageNoticeFeedUiState()
+                val hasNoticeContent = currentFeed.items.isNotEmpty()
                 state.copy(
-                    messageNoticeFeed = state.messageNoticeFeed.copy(
-                        isRefreshing = showRefreshSpinner && hasNoticeContent,
-                        loadState = if (hasNoticeContent) PageLoadState.CONTENT else PageLoadState.LOADING,
-                        errorMessage = null,
-                    ),
+                    messageNoticeFeeds = updateCategoryFeedMap(state.messageNoticeFeeds, requestCategory) {
+                        it.copy(
+                            isRefreshing = showRefreshSpinner && hasNoticeContent,
+                            loadState = if (hasNoticeContent) PageLoadState.CONTENT else PageLoadState.LOADING,
+                            errorMessage = null,
+                        )
+                    },
                 )
             }
-            when (val res = timelineRepository.fetchMessageNotices(_uiState.value.messageCategory, page = 1)) {
+            when (val res = timelineRepository.fetchMessageNotices(requestCategory, page = 1)) {
                 is NetworkResult.Success -> {
                     val rules = _uiState.value.blacklistRules
                     val filteredItems = res.data.items.filter { item ->
                         val st = item.targetStatus
                         if (st != null) BlacklistFilterEngine.filter(listOf(st), rules).isNotEmpty() else true
                     }
-                    rawMessageNotices.value = filteredItems
+                    rawMessageNoticesByCategory.update { it + (requestCategory to filteredItems) }
                     _uiState.update { state ->
                         state.copy(
-                            messageNoticeFeed = state.messageNoticeFeed.copy(
-                                loadState = if (filteredItems.isEmpty()) PageLoadState.EMPTY else PageLoadState.CONTENT,
-                                items = filteredItems,
-                                isRefreshing = false,
-                                hasMore = res.data.hasMore,
-                                nextPage = res.data.nextPage,
-                                nextMaxId = res.data.nextMaxId,
-                                errorMessage = null,
-                                requiresLogin = false,
-                            ),
+                            messageNoticeFeeds = updateCategoryFeedMap(state.messageNoticeFeeds, requestCategory) {
+                                it.copy(
+                                    loadState = if (filteredItems.isEmpty()) PageLoadState.EMPTY else PageLoadState.CONTENT,
+                                    items = filteredItems,
+                                    isRefreshing = false,
+                                    hasMore = res.data.hasMore,
+                                    nextPage = res.data.nextPage,
+                                    nextMaxId = res.data.nextMaxId,
+                                    errorMessage = null,
+                                    requiresLogin = false,
+                                )
+                            },
                         )
                     }
+                    if (requestCategory == MessageCategory.LIKES && isCurrentlyViewingLikesTab()) {
+                        markLikesSeen(filteredItems)
+                    }
+                    refreshUnreadCounts(allowLocalLikeProbe = requestCategory != MessageCategory.LIKES)
                 }
                 is NetworkResult.Failure -> {
-                    val current = _uiState.value.messageNoticeFeed
+                    val current = _uiState.value.messageNoticeFeeds[requestCategory] ?: MessageNoticeFeedUiState()
                     if (current.items.isNotEmpty()) {
-                        _uiState.update { it.copy(messageNoticeFeed = it.messageNoticeFeed.copy(isRefreshing = false)) }
+                        _uiState.update { state ->
+                            state.copy(
+                                messageNoticeFeeds = updateCategoryFeedMap(state.messageNoticeFeeds, requestCategory) {
+                                    it.copy(isRefreshing = false)
+                                },
+                            )
+                        }
                         _effects.emit(TimelineUiEffect.ShowMessage(res.error.message))
                     } else {
                         val nextLoadState = when (res.error.category) {
                             WeiboErrorCategory.NO_NETWORK -> PageLoadState.NO_NETWORK
                             else -> PageLoadState.SERVICE_ERROR
                         }
-                        _uiState.update {
-                            it.copy(
-                                messageNoticeFeed = it.messageNoticeFeed.copy(
-                                    loadState = nextLoadState,
-                                    isRefreshing = false,
-                                    errorMessage = res.error.message,
-                                    requiresLogin = res.error.category == WeiboErrorCategory.SESSION_EXPIRED,
-                                ),
+                        _uiState.update { state ->
+                            state.copy(
+                                messageNoticeFeeds = updateCategoryFeedMap(state.messageNoticeFeeds, requestCategory) {
+                                    it.copy(
+                                        loadState = nextLoadState,
+                                        isRefreshing = false,
+                                        errorMessage = res.error.message,
+                                        requiresLogin = res.error.category == WeiboErrorCategory.SESSION_EXPIRED,
+                                    )
+                                },
                             )
                         }
                     }
@@ -764,35 +1021,55 @@ class TimelineViewModel(
         }
     }
 
-    fun loadMoreMessages() {
-        val feed = _uiState.value.messageNoticeFeed
+    fun loadMoreMessages(category: MessageCategory = _uiState.value.messageCategory) {
+        val requestCategory = category
+        val feed = _uiState.value.messageNoticeFeeds[requestCategory] ?: return
         if (feed.isLoadingMore || feed.isRefreshing || !feed.hasMore) return
         viewModelScope.launch {
-            _uiState.update { it.copy(messageNoticeFeed = it.messageNoticeFeed.copy(isLoadingMore = true)) }
+            _uiState.update { state ->
+                state.copy(
+                    messageNoticeFeeds = updateCategoryFeedMap(state.messageNoticeFeeds, requestCategory) {
+                        it.copy(isLoadingMore = true)
+                    },
+                )
+            }
             when (
                 val res = timelineRepository.fetchMessageNotices(
-                    category = _uiState.value.messageCategory,
+                    category = requestCategory,
                     page = feed.nextPage,
                     maxId = feed.nextMaxId,
                 )
             ) {
                 is NetworkResult.Success -> {
-                    val merged = (rawMessageNotices.value + res.data.items).distinctBy { it.id }
-                    rawMessageNotices.value = merged
-                    _uiState.update {
-                        it.copy(
-                            messageNoticeFeed = it.messageNoticeFeed.copy(
-                                items = merged,
-                                isLoadingMore = false,
-                                hasMore = res.data.hasMore && res.data.items.isNotEmpty(),
-                                nextPage = res.data.nextPage,
-                                nextMaxId = res.data.nextMaxId,
-                            ),
+                    val rules = _uiState.value.blacklistRules
+                    val filteredNew = res.data.items.filter { item ->
+                        val st = item.targetStatus
+                        if (st != null) BlacklistFilterEngine.filter(listOf(st), rules).isNotEmpty() else true
+                    }
+                    val merged = (rawMessageNoticesByCategory.value[requestCategory].orEmpty() + filteredNew).distinctBy { it.id }
+                    rawMessageNoticesByCategory.update { it + (requestCategory to merged) }
+                    _uiState.update { state ->
+                        state.copy(
+                            messageNoticeFeeds = updateCategoryFeedMap(state.messageNoticeFeeds, requestCategory) {
+                                it.copy(
+                                    items = merged,
+                                    isLoadingMore = false,
+                                    hasMore = res.data.hasMore && res.data.items.isNotEmpty(),
+                                    nextPage = res.data.nextPage,
+                                    nextMaxId = res.data.nextMaxId,
+                                )
+                            },
                         )
                     }
                 }
                 is NetworkResult.Failure -> {
-                    _uiState.update { it.copy(messageNoticeFeed = it.messageNoticeFeed.copy(isLoadingMore = false)) }
+                    _uiState.update { state ->
+                        state.copy(
+                            messageNoticeFeeds = updateCategoryFeedMap(state.messageNoticeFeeds, requestCategory) {
+                                it.copy(isLoadingMore = false)
+                            },
+                        )
+                    }
                     _effects.emit(TimelineUiEffect.ShowMessage(res.error.message))
                 }
             }
@@ -804,31 +1081,140 @@ class TimelineViewModel(
             openWebLogin(WebLoginMode.ADD_ACCOUNT)
             return
         }
+        val targetCategory = item.category
         val targetFollow = !item.isFollowing
+        rawMessageNoticesByCategory.update { map ->
+            val list = map[targetCategory] ?: return@update map
+            map + (targetCategory to list.map { if (it.id == item.id) it.copy(isFollowing = targetFollow) else it })
+        }
         _uiState.update { state ->
             state.copy(
-                messageNoticeFeed = state.messageNoticeFeed.copy(
-                    items = state.messageNoticeFeed.items.map {
-                        if (it.id == item.id) it.copy(isFollowing = targetFollow) else it
-                    },
-                ),
+                messageNoticeFeeds = updateCategoryFeedMap(state.messageNoticeFeeds, targetCategory) { feed ->
+                    feed.copy(
+                        items = feed.items.map {
+                            if (it.id == item.id) it.copy(isFollowing = targetFollow) else it
+                        },
+                    )
+                },
             )
         }
         viewModelScope.launch {
             val res = networkClient.setFollowUser(item.user.uid, targetFollow)
             if (res is NetworkResult.Failure) {
+                rawMessageNoticesByCategory.update { map ->
+                    val list = map[targetCategory] ?: return@update map
+                    map + (targetCategory to list.map { if (it.id == item.id) item else it })
+                }
                 _uiState.update { state ->
                     state.copy(
-                        messageNoticeFeed = state.messageNoticeFeed.copy(
-                            items = state.messageNoticeFeed.items.map {
-                                if (it.id == item.id) item else it
-                            },
-                        ),
+                        messageNoticeFeeds = updateCategoryFeedMap(state.messageNoticeFeeds, targetCategory) { feed ->
+                            feed.copy(
+                                items = feed.items.map {
+                                    if (it.id == item.id) item else it
+                                },
+                            )
+                        },
                     )
                 }
                 _effects.emit(TimelineUiEffect.ShowMessage(res.error.message))
             } else {
                 _effects.emit(TimelineUiEffect.ShowMessage(if (targetFollow) "已关注 @${item.user.screenName}" else "已取消关注"))
+            }
+        }
+    }
+
+    fun openInlineNoticeReply(item: MessageNoticeItem) {
+        if (_uiState.value.activeAccount == null) {
+            openWebLogin(WebLoginMode.ADD_ACCOUNT)
+            return
+        }
+        val targetMid = item.targetStatus?.mid ?: item.targetMid
+        if (targetMid.isNullOrBlank()) {
+            viewModelScope.launch { _effects.emit(TimelineUiEffect.ShowMessage("暂无法定位原微博")) }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                inlineReplyNotice = item,
+                inlineReplyText = "",
+                inlineReplyAlsoRepost = false,
+                isSubmittingInlineReply = false,
+            )
+        }
+    }
+
+    fun updateInlineNoticeReplyText(text: String) {
+        _uiState.update { it.copy(inlineReplyText = text) }
+    }
+
+    fun setInlineNoticeReplyAlsoRepost(checked: Boolean) {
+        _uiState.update { it.copy(inlineReplyAlsoRepost = checked) }
+    }
+
+    fun dismissInlineNoticeReply() {
+        _uiState.update {
+            it.copy(
+                inlineReplyNotice = null,
+                inlineReplyText = "",
+                inlineReplyAlsoRepost = false,
+                isSubmittingInlineReply = false,
+            )
+        }
+    }
+
+    fun submitInlineNoticeReply() {
+        val state = _uiState.value
+        val notice = state.inlineReplyNotice ?: return
+        if (state.isSubmittingInlineReply) return
+        val clean = state.inlineReplyText.trim()
+        if (clean.isEmpty()) return
+        val targetMid = notice.targetStatus?.mid ?: notice.targetMid.orEmpty()
+        if (targetMid.isBlank()) {
+            viewModelScope.launch { _effects.emit(TimelineUiEffect.ShowMessage("暂无法定位原微博")) }
+            return
+        }
+        val alsoRepost = state.inlineReplyAlsoRepost
+        val commentId = notice.anchorCommentId?.takeIf { it.isNotBlank() }
+
+        _uiState.update { it.copy(isSubmittingInlineReply = true) }
+        viewModelScope.launch {
+            val replyRes = if (commentId != null) {
+                networkClient.replyToComment(mid = targetMid, commentId = commentId, content = clean)
+            } else {
+                networkClient.postComment(mid = targetMid, content = clean)
+            }
+            when (replyRes) {
+                is NetworkResult.Success -> {
+                    var repostFailedMsg: String? = null
+                    if (alsoRepost) {
+                        val repostRes = networkClient.repostStatus(
+                            mid = targetMid,
+                            content = clean,
+                            isFastRepost = false,
+                        )
+                        if (repostRes is NetworkResult.Failure) {
+                            repostFailedMsg = repostRes.error.message
+                        }
+                    }
+                    _uiState.update {
+                        it.copy(
+                            inlineReplyNotice = null,
+                            inlineReplyText = "",
+                            inlineReplyAlsoRepost = false,
+                            isSubmittingInlineReply = false,
+                        )
+                    }
+                    val feedback = when {
+                        repostFailedMsg != null -> "已回复 @${notice.user.screenName}（转发失败：$repostFailedMsg）"
+                        alsoRepost -> "已回复 @${notice.user.screenName} 并同时转发"
+                        else -> "已回复 @${notice.user.screenName}"
+                    }
+                    _effects.emit(TimelineUiEffect.ShowMessage(feedback))
+                }
+                is NetworkResult.Failure -> {
+                    _uiState.update { it.copy(isSubmittingInlineReply = false) }
+                    _effects.emit(TimelineUiEffect.ShowMessage(replyRes.error.message))
+                }
             }
         }
     }
@@ -1517,22 +1903,24 @@ class TimelineViewModel(
         item: WeiboMediaItem,
         title: String = "",
         skipOpenTransition: Boolean = false,
-    ) {
+    ): Boolean {
         val initialPlayUrl = item.videoUrl?.takeIf { it.isNotBlank() }
             ?: item.videoQualities.firstOrNull()?.url
         if (initialPlayUrl.isNullOrBlank()) {
             notifyMessage("该视频暂无可播放地址")
-            return
+            return false
         }
         val normalizedItem = if (item.videoUrl == initialPlayUrl) item else item.copy(videoUrl = initialPlayUrl)
         _uiState.update {
             it.copy(
+                galleryItems = emptyList(),
+                galleryInitialIndex = 0,
                 activeVideoItem = normalizedItem,
                 activeVideoTitle = title,
                 activeVideoSkipOpenTransition = skipOpenTransition,
             )
         }
-        val oid = normalizedItem.videoObjectId?.takeIf { it.isNotBlank() } ?: return
+        val oid = normalizedItem.videoObjectId?.takeIf { it.isNotBlank() } ?: return true
         viewModelScope.launch {
             val res = networkClient.fetchVideoPlayInfo(oid)
             if (res is NetworkResult.Success) {
@@ -1566,6 +1954,7 @@ class TimelineViewModel(
                 }
             }
         }
+        return true
     }
 
     fun closeVideo() {
@@ -1942,10 +2331,45 @@ class TimelineViewModel(
     fun selectNotificationSubTab(tab: NotificationSubTab) {
         if (_dmState.value.selectedSubTab == tab) return
         _dmState.update { it.copy(selectedSubTab = tab) }
-        if (tab == NotificationSubTab.DIRECT_MESSAGES && _dmState.value.dmList.conversations.isEmpty()) {
-            refreshDirectMessages(showRefreshSpinner = false)
-        } else if (tab == NotificationSubTab.NOTICES && rawMessageNotices.value.isEmpty()) {
-            refreshMessageTab(showRefreshSpinner = false)
+        val state = _uiState.value
+        val enabled = state.preferences.unreadBadgeCategories
+        if (tab == NotificationSubTab.DIRECT_MESSAGES) {
+            val hasCachedDm = _dmState.value.dmList.conversations.isNotEmpty()
+            val hasDmUnread = UnreadBadgeCategory.DM.key in enabled &&
+                (state.unreadSummary.totalDmCount > 0 || currentLocalDmUnreadCount() > 0)
+            if (hasDmUnread) {
+                viewModelScope.launch {
+                    _effects.emit(TimelineUiEffect.ScrollToTop(HomeTab.MESSAGE.index, animate = true, isDmSubTab = true))
+                }
+                refreshDirectMessages(showRefreshSpinner = hasCachedDm)
+            } else if (!hasCachedDm) {
+                refreshDirectMessages(showRefreshSpinner = false)
+            }
+        } else {
+            val smartCategory = resolveSmartLandingCategory(
+                current = state.messageCategory,
+                unread = state.unreadSummary,
+                enabledBadgeCategories = enabled,
+            )
+            _uiState.update { applyMessageCategorySelection(it, smartCategory) }
+            val cachedItems = rawMessageNoticesByCategory.value[smartCategory].orEmpty()
+            val hasUnread = unreadCountForCategory(smartCategory, state.unreadSummary, enabled) > 0
+            if (hasUnread) {
+                viewModelScope.launch {
+                    _effects.emit(
+                        TimelineUiEffect.ScrollToTop(
+                            HomeTab.MESSAGE.index,
+                            animate = true,
+                            noticeCategory = smartCategory,
+                        ),
+                    )
+                }
+                refreshMessageTab(showRefreshSpinner = cachedItems.isNotEmpty(), category = smartCategory)
+            } else if (cachedItems.isEmpty()) {
+                refreshMessageTab(showRefreshSpinner = false, category = smartCategory)
+            } else if (smartCategory == MessageCategory.LIKES) {
+                markLikesSeen(cachedItems)
+            }
         }
     }
 

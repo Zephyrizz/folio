@@ -3,6 +3,7 @@ package com.folio.feature.timeline
 import com.folio.feature.timeline.detail.computeCommentCapsuleBottomDockPx
 import com.folio.feature.timeline.detail.formatCollapsedCapsulePreview
 import com.folio.feature.timeline.detail.shouldDismissInWindowSheet
+import com.folio.feature.timeline.detail.shouldHideKeyboardOnCapsuleCollapse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -252,5 +253,13 @@ class DetailCommentCapsuleLogicTest {
                 minVelocityPxPerSec = 1800f,
             ),
         )
+    }
+
+    @Test
+    fun `shouldHideKeyboardOnCapsuleCollapse triggers only on expanded to collapsed transition`() {
+        assertTrue(shouldHideKeyboardOnCapsuleCollapse(wasExpanded = true, isExpanded = false))
+        assertFalse(shouldHideKeyboardOnCapsuleCollapse(wasExpanded = false, isExpanded = false))
+        assertFalse(shouldHideKeyboardOnCapsuleCollapse(wasExpanded = false, isExpanded = true))
+        assertFalse(shouldHideKeyboardOnCapsuleCollapse(wasExpanded = true, isExpanded = true))
     }
 }

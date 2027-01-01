@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -100,6 +101,7 @@ fun ComposerScreen(
     val readingStyle = FolioDesign.readingStyle
     val haptics = rememberFolioHaptics()
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val snackbarHostState = remember { SnackbarHostState() }
     var accountMenuExpanded by remember { mutableStateOf(false) }
@@ -164,7 +166,11 @@ fun ComposerScreen(
         viewModel.effects.collect { effect ->
             when (effect) {
                 is ComposerUiEffect.ShowMessage -> snackbarHostState.showSnackbar(effect.text)
-                is ComposerUiEffect.Finished -> onDismiss(effect.message)
+                is ComposerUiEffect.Finished -> {
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                    onDismiss(effect.message)
+                }
             }
         }
     }

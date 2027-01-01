@@ -2,6 +2,7 @@ package com.folio.feature.timeline.detail
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -91,6 +92,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -149,6 +151,7 @@ import com.folio.core.ui.FolioGroupedCard
 import com.folio.core.ui.FolioGroupedRow
 import com.folio.core.ui.FolioHairlineDivider
 import com.folio.core.ui.FolioMotion
+import com.folio.core.ui.FolioPageTransitionMath
 import com.folio.core.ui.FolioPagedEmojiPicker
 import com.folio.core.ui.FolioPredictiveBackEffect
 import com.folio.core.ui.FolioSheetHandle
@@ -301,6 +304,30 @@ internal fun shouldDismissInWindowSheet(
     return dragOffsetPx >= threshold
 }
 
+/**
+ * Computes the vertical translation for the in-window [SubCommentsSheet] while keeping
+ * predictive-back drag -> commit/cancel handoffs strictly frame-continuous (zero snap-back jump).
+ */
+internal fun computeSubCommentsSheetTranslationY(
+    sheetHeightPx: Float,
+    openProgress: Float,
+    dragOffsetPx: Float,
+    predBackProgress: Float,
+    isDismissing: Boolean,
+    dismissStartPredBackProgress: Float,
+): Float {
+    val h = sheetHeightPx.coerceAtLeast(1f)
+    val op = openProgress.coerceIn(0f, 1f)
+    val drag = dragOffsetPx.coerceAtLeast(0f)
+    if (isDismissing && dismissStartPredBackProgress > 0f) {
+        val startOffset = dismissStartPredBackProgress.coerceIn(0f, 1f) * h * 0.42f
+        val dismissFraction = (1f - op).coerceIn(0f, 1f)
+        return startOffset + dismissFraction * (h - startOffset) + drag
+    }
+    val pred = predBackProgress.coerceIn(0f, 1f)
+    return (1f - op) * h + drag + pred * h * 0.42f
+}
+
 @Composable
 fun SubCommentsSheet(
     rootComment: WeiboComment,
@@ -342,6 +369,11 @@ fun SubCommentsSheet(
     val predBackReturnAnim = remember(rootComment.id) { Animatable(0f) }
     var isDraggingPredBack by remember(rootComment.id) { mutableStateOf(false) }
     var livePredBackProgress by remember(rootComment.id) { mutableFloatStateOf(0f) }
+    var dismissStartPredBackProgress by remember(rootComment.id) { mutableFloatStateOf(0f) }
+    var predBackCancelPendingSnap by remember(rootComment.id) { mutableStateOf(false) }
+    var pendingCancelPredBackProgress by remember(rootComment.id) { mutableFloatStateOf(0f) }
+    var lastCancelledPredBackProgress by remember(rootComment.id) { mutableFloatStateOf(0f) }
+    var lastCancelledPredBackAtMs by remember(rootComment.id) { mutableLongStateOf(0L) }
     var sheetHeightPx by remember(rootComment.id) { mutableFloatStateOf(0f) }
     var isDismissing by remember(rootComment.id) { mutableStateOf(false) }
 
@@ -360,15 +392,30 @@ fun SubCommentsSheet(
     fun effectiveHeight(measuredPx: Float): Float =
         if (measuredPx > 1f) measuredPx else if (sheetHeightPx > 1f) sheetHeightPx else fallbackSheetHeightPx
 
-    fun sheetTranslationYPx(measuredPx: Float): Float {
-        val h = effectiveHeight(measuredPx)
-        val predP = (if (isDraggingPredBack) livePredBackProgress else predBackReturnAnim.value).coerceIn(0f, 1f)
-        return (1f - openProgress.value) * h + dragOffsetPx.value + predP * h * 0.42f
-    }
+    fun currentPredBackProgress(): Float = when {
+        isDraggingPredBack -> livePredBackProgress
+        predBackCancelPendingSnap -> pendingCancelPredBackProgress
+        else -> predBackReturnAnim.value
+    }.coerceIn(0f, 1f)
 
-    fun requestDismiss(fromDrag: Boolean = false) {
+    fun sheetTranslationYPx(measuredPx: Float): Float =
+        computeSubCommentsSheetTranslationY(
+            sheetHeightPx = effectiveHeight(measuredPx),
+            openProgress = openProgress.value,
+            dragOffsetPx = dragOffsetPx.value,
+            predBackProgress = currentPredBackProgress(),
+            isDismissing = isDismissing,
+            dismissStartPredBackProgress = dismissStartPredBackProgress,
+        )
+
+    fun requestDismiss(fromDrag: Boolean = false, predBackCommitProgress: Float = 0f) {
         if (isDismissing) return
+        val clampedCommitP = predBackCommitProgress.coerceIn(0f, 1f)
+        dismissStartPredBackProgress = clampedCommitP
         isDismissing = true
+        isDraggingPredBack = false
+        predBackCancelPendingSnap = false
+        livePredBackProgress = 0f
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
         subExpanded = false
@@ -376,10 +423,15 @@ fun SubCommentsSheet(
             if (fromDrag && sheetHeightPx > 1f) {
                 dragOffsetPx.animateTo(sheetHeightPx, FolioMotion.modalFloatSpring())
             } else {
+                val launchVelocity = if (clampedCommitP > 0f) {
+                    -FolioMotion.GestureDismissLaunchVelocity
+                } else {
+                    -FolioMotion.ModalLaunchVelocity
+                }
                 openProgress.animateTo(
                     targetValue = 0f,
                     animationSpec = FolioMotion.modalFloatSpring(),
-                    initialVelocity = -FolioMotion.ModalLaunchVelocity,
+                    initialVelocity = launchVelocity,
                 )
             }
             onDismiss()
@@ -424,23 +476,42 @@ fun SubCommentsSheet(
     FolioPredictiveBackEffect(
         enabled = isPageForeground && !subExpanded && !isDismissing,
         onProgress = { progress, _, _ ->
+            predBackCancelPendingSnap = false
             isDraggingPredBack = true
             livePredBackProgress = progress.coerceIn(0f, 1f)
         },
         onCancel = {
             val startP = livePredBackProgress.coerceIn(0f, 1f)
+            lastCancelledPredBackProgress = startP
+            lastCancelledPredBackAtMs = SystemClock.uptimeMillis()
+            pendingCancelPredBackProgress = startP
+            predBackCancelPendingSnap = true
             isDraggingPredBack = false
             livePredBackProgress = 0f
             scope.launch {
                 predBackReturnAnim.snapTo(startP)
+                predBackCancelPendingSnap = false
                 predBackReturnAnim.animateTo(0f, FolioMotion.modalFloatSpring())
             }
         },
         onCommit = {
-            isDraggingPredBack = false
-            livePredBackProgress = 0f
-            scope.launch { predBackReturnAnim.snapTo(0f) }
-            requestDismiss()
+            val elapsedSinceCancel = if (lastCancelledPredBackAtMs > 0L) {
+                SystemClock.uptimeMillis() - lastCancelledPredBackAtMs
+            } else {
+                Long.MAX_VALUE
+            }
+            val commitP = FolioPageTransitionMath.resolveCommitBackProgress(
+                isDragging = isDraggingPredBack,
+                liveProgress = livePredBackProgress,
+                returnAnimProgress = if (predBackCancelPendingSnap) {
+                    pendingCancelPredBackProgress
+                } else {
+                    predBackReturnAnim.value
+                },
+                recentCancelledProgress = lastCancelledPredBackProgress,
+                elapsedSinceCancelMs = elapsedSinceCancel,
+            )
+            requestDismiss(fromDrag = false, predBackCommitProgress = commitP)
         },
     )
 
@@ -458,7 +529,11 @@ fun SubCommentsSheet(
                 .drawBehind {
                     val h = effectiveHeight(sheetHeightPx)
                     val dragFrac = if (h > 1f) (dragOffsetPx.value / h).coerceIn(0f, 1f) else 0f
-                    val predP = (if (isDraggingPredBack) livePredBackProgress else predBackReturnAnim.value).coerceIn(0f, 1f)
+                    val predP = if (isDismissing && dismissStartPredBackProgress > 0f) {
+                        dismissStartPredBackProgress.coerceIn(0f, 1f)
+                    } else {
+                        currentPredBackProgress()
+                    }
                     val vis = (openProgress.value * (1f - dragFrac) * (1f - predP * 0.65f)).coerceIn(0f, 1f)
                     if (vis > 0.001f) {
                         drawRect(tokens.scrim.copy(alpha = tokens.scrim.alpha * vis))

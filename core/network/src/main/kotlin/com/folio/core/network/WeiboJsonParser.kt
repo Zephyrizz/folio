@@ -42,6 +42,7 @@ object WeiboJsonParser {
     private val weiboVideoSuffixRegex = Regex("""(?:^|\s)[^\s#\[\]@：:，,。！？!?()（）]{1,40}的微博视频(?=\s|$)""")
     private val mblogUrlRegex = Regex("""weibo\.com/\d+/([A-Za-z0-9]+)""")
     private val jsonParser = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val jsonpWrapperRegex = Regex("""^\s*[A-Za-z0-9_$.]+\s*\((.*)\)\s*;?\s*$""", setOf(RegexOption.DOT_MATCHES_ALL))
     private val articleHeadingRegex = Regex("""<h[1-4][^>]*>(.*?)</h[1-4]>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val articleParaOrImgRegex = Regex(
         """<p[^>]*>(.*?)</p>|<img[^>]+src=["']([^"']+)["'][^>]*>|<h[1-4][^>]*>(.*?)</h[1-4]>""",
@@ -2876,6 +2877,45 @@ object WeiboJsonParser {
             cmt = intVal("cmt", "comment"),
             attitude = intVal("attitude", "like"),
             follower = intVal("follower", "fans"),
+        )
+    }
+
+    /**
+     * Parses `https://rm.api.weibo.com/2/remind/push_count.json` (raw JSON or JSONP-wrapped).
+     * Returns `null` on blank, non-object, or explicit error payloads so callers can fall back.
+     */
+    fun parsePushCountUnreadSummary(rawText: String): UnreadCountSummary? {
+        val trimmed = rawText.trim()
+        if (trimmed.isBlank()) return null
+        val stripped = jsonpWrapperRegex.matchEntire(trimmed)?.groupValues?.getOrNull(1) ?: trimmed
+        val root = runCatching { jsonParser.parseToJsonElement(stripped) as? JsonObject }.getOrNull() ?: return null
+        val hasError = !root["error"]?.jsonPrimitive?.content.isNullOrBlank() ||
+            !root["error_code"]?.jsonPrimitive?.content.isNullOrBlank() ||
+            (root["errno"]?.jsonPrimitive?.intOrNull?.let { it != 0 } == true)
+        if (hasError) return null
+
+        val dataObj = (root["data"] as? JsonObject) ?: root
+        fun intVal(vararg keys: String): Int {
+            for (k in keys) {
+                val v = runCatching { dataObj[k]?.jsonPrimitive?.intOrNull }.getOrNull()
+                    ?: runCatching { root[k]?.jsonPrimitive?.intOrNull }.getOrNull()
+                if (v != null && v >= 0) return v
+            }
+            return 0
+        }
+
+        val attitude = maxOf(
+            intVal("attitude", "like"),
+            intVal("message_flow_attitude_unread"),
+        )
+        return UnreadCountSummary(
+            mentionStatus = intVal("mention_status", "mention_weibo"),
+            mentionCmt = intVal("mention_cmt"),
+            cmt = intVal("cmt", "comment"),
+            attitude = attitude,
+            follower = intVal("follower", "fans"),
+            dm = intVal("dm_total", "dm"),
+            dmPublic = intVal("dm_pub_total"),
         )
     }
 

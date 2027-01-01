@@ -38,6 +38,53 @@ class WeiboM4ParserTest {
     }
 
     @Test
+    fun `parsePushCountUnreadSummary reads live push_count schema and ignores noisy fields`() {
+        val raw = """
+            {
+              "cmt": 2,
+              "mention_status": 1,
+              "mention_cmt": 3,
+              "attitude": 4,
+              "message_flow_attitude_unread": 6,
+              "follower": 1,
+              "dm_total": 5,
+              "dm_pub_total": 2,
+              "dm": 318,
+              "chat_group": 318,
+              "attention_follower_cmt": 298,
+              "attention_follower_mention_status": 21,
+              "status_24unread": 100
+            }
+        """.trimIndent()
+        val summary = WeiboJsonParser.parsePushCountUnreadSummary(raw)
+        assertNotNull(summary)
+        summary!!
+        assertEquals(1, summary.mentionStatus)
+        assertEquals(3, summary.mentionCmt)
+        assertEquals(2, summary.cmt)
+        assertEquals(6, summary.attitude)
+        assertEquals(1, summary.follower)
+        assertEquals(5, summary.dm)
+        assertEquals(2, summary.dmPublic)
+        assertEquals(13, summary.totalInteractCount)
+        assertEquals(7, summary.totalDmCount)
+    }
+
+    @Test
+    fun `parsePushCountUnreadSummary handles JSONP wrapper and rejects error payloads`() {
+        val jsonp = """__jp0({"cmt":1,"attitude":2,"follower":0,"dm_total":3,"dm_pub_total":0});"""
+        val summary = WeiboJsonParser.parsePushCountUnreadSummary(jsonp)
+        assertNotNull(summary)
+        assertEquals(1, summary!!.cmt)
+        assertEquals(2, summary.attitude)
+        assertEquals(3, summary.dm)
+
+        assertNull(WeiboJsonParser.parsePushCountUnreadSummary("""{"error":"Forbidden"}"""))
+        assertNull(WeiboJsonParser.parsePushCountUnreadSummary("""{"error_code":21332,"error":"token expired"}"""))
+        assertNull(WeiboJsonParser.parsePushCountUnreadSummary("<html>404</html>"))
+    }
+
+    @Test
     fun `parseMessageNotices preserves targetMid and anchorCommentId separately`() {
         val raw = """
             {

@@ -54,6 +54,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -148,6 +149,7 @@ fun DirectMessageListContent(
     bottomInsetExtra: Dp,
     requiresLogin: Boolean,
     hasUnreadDm: Boolean,
+    unreadDmCount: Int = 0,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onLoginClick: () -> Unit,
@@ -176,41 +178,11 @@ fun DirectMessageListContent(
         }
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(tokens.canvas)
-            .padding(top = topInsetExtra),
+            .background(tokens.canvas),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = tokens.gutter, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "最近会话 · 仅展示个人私聊",
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                color = tokens.inkSecondary,
-            )
-            if (hasUnreadDm) {
-                Text(
-                    text = "全部已读",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                    color = tokens.searchBlue,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable {
-                            haptics.tick()
-                            onMarkAllRead()
-                        }
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
-            }
-        }
-        FolioHairlineDivider(modifier = Modifier.padding(horizontal = tokens.gutter))
-
         val effectiveState = if (
             feed.loadState == PageLoadState.EMPTY &&
             (feed.hasStrangerFolder || feed.strangerFolderUnread > 0)
@@ -244,6 +216,15 @@ fun DirectMessageListContent(
                 isRefreshing = feed.isRefreshing,
                 onRefresh = onRefresh,
                 modifier = Modifier.fillMaxSize(),
+                indicator = {
+                    PullToRefreshDefaults.Indicator(
+                        state = pullRefreshState,
+                        isRefreshing = feed.isRefreshing,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = topInsetExtra),
+                    )
+                },
             ) {
                 val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 LazyColumn(
@@ -251,8 +232,55 @@ fun DirectMessageListContent(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(tokens.canvas),
-                    contentPadding = PaddingValues(bottom = bottomInsetExtra + navBarBottom),
+                    contentPadding = PaddingValues(
+                        top = topInsetExtra,
+                        bottom = bottomInsetExtra + navBarBottom,
+                    ),
                 ) {
+                    if (hasUnreadDm || unreadDmCount > 0) {
+                        item(key = "dm_unread_banner") {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = tokens.gutter, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(tokens.semanticRed),
+                                        )
+                                        Text(
+                                            text = if (unreadDmCount > 0) "$unreadDmCount 条未读私聊" else "有未读私聊",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                            color = tokens.inkSecondary,
+                                        )
+                                    }
+                                    Text(
+                                        text = "全部已读",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = tokens.searchBlue,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                haptics.tick()
+                                                onMarkAllRead()
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                                FolioHairlineDivider()
+                            }
+                        }
+                    }
+
                     if (feed.hasStrangerFolder || feed.strangerFolderUnread > 0) {
                         item(key = "dm_stranger_folder") {
                             StrangerFolderRow(
@@ -358,7 +386,7 @@ private fun StrangerFolderRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = tokens.gutter, vertical = 13.dp),
+                .padding(horizontal = tokens.gutter, vertical = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -464,7 +492,7 @@ fun DirectMessageConversationRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = tokens.gutter, vertical = 13.dp),
+                .padding(horizontal = tokens.gutter, vertical = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

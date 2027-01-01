@@ -24,7 +24,6 @@ object UnreadPollingScheduler {
         val safeMinutes = intervalMinutes.coerceIn(15, 60).toLong()
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
-            .setRequiresBatteryNotLow(true)
             .build()
         val request = PeriodicWorkRequestBuilder<UnreadPollingWorker>(
             repeatInterval = safeMinutes,

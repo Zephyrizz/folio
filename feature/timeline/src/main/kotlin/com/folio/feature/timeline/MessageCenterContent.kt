@@ -1,35 +1,40 @@
 package com.folio.feature.timeline
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PersonAdd
-import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -37,41 +42,52 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
-import com.folio.core.database.UnreadBadgeCategory
-import com.folio.core.database.UnreadBadgeStyle
-import com.folio.core.network.WeiboMediaItem
-import com.folio.core.ui.rememberFolioHaptics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.folio.core.database.UnreadBadgeCategory
+import com.folio.core.database.UnreadBadgeStyle
 import com.folio.core.network.MessageCategory
 import com.folio.core.network.MessageNoticeItem
 import com.folio.core.network.UnreadCountSummary
+import com.folio.core.network.WeiboMediaItem
 import com.folio.core.network.WeiboStatus
 import com.folio.core.network.WeiboTimeFormatter
 import com.folio.core.network.WeiboUser
-import com.folio.core.ui.PageLoadState
 import com.folio.core.ui.FolioDesign
+import com.folio.core.ui.FolioEaseOut
 import com.folio.core.ui.FolioHairlineDivider
+import com.folio.core.ui.FolioMotion
 import com.folio.core.ui.FolioStateContainer
 import com.folio.core.ui.FolioTactilePillButton
+import com.folio.core.ui.PageLoadState
 import com.folio.core.ui.WeiboRichText
 import com.folio.core.ui.folioRaisedSurface
 import com.folio.core.ui.folioRecessedWell
+import com.folio.core.ui.rememberFolioHaptics
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+
+val NOTIFICATION_CATEGORY_BAR_HEIGHT: Dp = 54.dp
 
 data class MessageNoticeFeedUiState(
     val loadState: PageLoadState = PageLoadState.LOADING,
@@ -85,24 +101,211 @@ data class MessageNoticeFeedUiState(
     val requiresLogin: Boolean = false,
 )
 
+/**
+ * 1:1 4-slot segmented bar (`评论 / @我 / 赞 / 粉丝`) rendered inside the auto-hiding top header
+ * so it collapses and expands seamlessly together with `MinimalHomeTopBar` on scroll.
+ */
+@Composable
+fun NotificationCategoryBar(
+    selectedCategory: MessageCategory,
+    commentSubCategory: MessageCategory,
+    mentionSubCategory: MessageCategory,
+    unreadSummary: UnreadCountSummary,
+    unreadBadgeStyle: UnreadBadgeStyle = UnreadBadgeStyle.DOT_ONLY,
+    enabledBadgeCategories: Set<String> = UnreadBadgeCategory.defaultKeys(),
+    openPopoverTab: NotificationPrimaryTab? = null,
+    onPrimaryTabClick: (NotificationPrimaryTab) -> Unit,
+    onTabCenterXChanged: (NotificationPrimaryTab, Float) -> Unit = { _, _ -> },
+    modifier: Modifier = Modifier,
+) {
+    val tokens = FolioDesign.tokens
+    val density = LocalDensity.current
+    val activePrimary = resolvePrimaryTab(selectedCategory)
+    val animatedTabIndex by animateFloatAsState(
+        targetValue = activePrimary.ordinal.toFloat(),
+        animationSpec = FolioMotion.pagerSpring(),
+        label = "noticePrimaryPillIndex",
+    )
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(NOTIFICATION_CATEGORY_BAR_HEIGHT)
+            .background(tokens.canvas),
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(top = 2.dp, bottom = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp)
+                    .clip(CircleShape)
+                    .background(tokens.surface)
+                    .padding(4.dp),
+            ) {
+                val tabGap = 4.dp
+                val tabCount = NotificationPrimaryTab.entries.size
+                val slotWidth = ((maxWidth - tabGap * (tabCount - 1)) / tabCount).coerceAtLeast(0.dp)
+                val slotStepPx = with(density) { (slotWidth + tabGap).toPx() }
+
+                // Sliding active pill indicator driven by pagerSpring
+                Box(
+                    modifier = Modifier
+                        .width(slotWidth)
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            translationX = animatedTabIndex * slotStepPx
+                        }
+                        .folioRaisedSurface(
+                            shape = CircleShape,
+                            backgroundColor = tokens.inkPrimary,
+                            borderColor = Color.Transparent,
+                            elevation = 1.5.dp,
+                        ),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(tabGap),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    NotificationPrimaryTab.entries.forEach { tab ->
+                        val selected = activePrimary == tab
+                        val showSubChevron = hasSubFilter(tab) && selected
+                        val popoverOpen = openPopoverTab == tab
+                        val chevronRotation by animateFloatAsState(
+                            targetValue = if (popoverOpen) 180f else 0f,
+                            animationSpec = FolioMotion.pressSpring(),
+                            label = "noticeTabChevron_${tab.name}",
+                        )
+                        val inkColor by animateColorAsState(
+                            targetValue = if (selected) tokens.canvas else tokens.inkSecondary,
+                            animationSpec = tween(FolioMotion.DurationColor, easing = FolioEaseOut),
+                            label = "noticeTabInk_${tab.name}",
+                        )
+                        val label = primaryTabLabel(
+                            tab = tab,
+                            commentSub = commentSubCategory,
+                            mentionSub = mentionSubCategory,
+                        )
+                        val unreadCount = unreadCountForPrimaryTab(
+                            tab = tab,
+                            unread = unreadSummary,
+                            enabledBadgeCategories = enabledBadgeCategories,
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .onGloballyPositioned { coords ->
+                                    if (hasSubFilter(tab)) {
+                                        onTabCenterXChanged(tab, coords.positionInRoot().x + coords.size.width / 2f)
+                                    }
+                                }
+                                .clip(CircleShape)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { onPrimaryTabClick(tab) },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    color = inkColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (showSubChevron) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "切换子筛选",
+                                        tint = inkColor.copy(alpha = 0.82f),
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .graphicsLayer { rotationZ = chevronRotation },
+                                    )
+                                }
+                                NoticeUnreadBadge(
+                                    count = unreadCount,
+                                    style = unreadBadgeStyle,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        FolioHairlineDivider()
+    }
+}
+
+@Composable
+fun NoticeUnreadBadge(
+    count: Int,
+    style: UnreadBadgeStyle,
+    modifier: Modifier = Modifier,
+) {
+    if (count <= 0 || style == UnreadBadgeStyle.HIDDEN) return
+    val tokens = FolioDesign.tokens
+    if (style == UnreadBadgeStyle.DOT_ONLY) {
+        Box(
+            modifier = modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(tokens.semanticRed),
+        )
+    } else {
+        Box(
+            modifier = modifier
+                .widthIn(min = 16.dp)
+                .height(16.dp)
+                .clip(CircleShape)
+                .background(tokens.semanticRed)
+                .padding(horizontal = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = if (count > 99) "99+" else count.toString(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.sp,
+                    lineHeight = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = Color.White,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MessageCenterContent(
     selectedCategory: MessageCategory,
-    unreadSummary: UnreadCountSummary,
     feed: MessageNoticeFeedUiState,
     listState: LazyListState,
-    pollingEnabled: Boolean,
-    pollingIntervalMinutes: Int,
-    unreadBadgeStyle: UnreadBadgeStyle = UnreadBadgeStyle.DOT_ONLY,
-    enabledBadgeCategories: Set<String> = UnreadBadgeCategory.defaultKeys(),
     bottomInsetExtra: Dp,
     requiresLogin: Boolean,
-    onSelectCategory: (MessageCategory) -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onLoginClick: () -> Unit,
-    onTogglePolling: () -> Unit,
     onNoticeOpenTarget: (MessageNoticeItem) -> Unit,
     onReplyNotice: (MessageNoticeItem) -> Unit,
     onToggleFollowNoticeUser: (MessageNoticeItem) -> Unit,
@@ -128,134 +331,11 @@ fun MessageCenterContent(
         }
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(tokens.canvas)
-            .padding(top = topInsetExtra),
+            .background(tokens.canvas),
     ) {
-        // Tactile category pill strip with unread counts
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = tokens.gutter, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MessageCategory.entries.forEach { category ->
-                val selected = selectedCategory == category
-                val badgeKey = when (category) {
-                    MessageCategory.AT_STATUS, MessageCategory.AT_COMMENT -> UnreadBadgeCategory.MENTION.key
-                    MessageCategory.RECEIVED_COMMENT, MessageCategory.SENT_COMMENT -> UnreadBadgeCategory.COMMENT.key
-                    MessageCategory.LIKES -> UnreadBadgeCategory.LIKE.key
-                    MessageCategory.NEW_FOLLOWERS -> UnreadBadgeCategory.FOLLOWER.key
-                }
-                val rawCount = unreadSummary.countFor(category)
-                val count = if (badgeKey in enabledBadgeCategories) rawCount else 0
-                Row(
-                    modifier = Modifier
-                        .folioRaisedSurface(
-                            shape = CircleShape,
-                            backgroundColor = if (selected) tokens.inkPrimary else tokens.surface,
-                            borderColor = if (selected) Color.Transparent else tokens.hairline,
-                            elevation = if (selected) 2.dp else 1.dp,
-                        )
-                        .clickable { onSelectCategory(category) }
-                        .padding(horizontal = 13.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = category.title,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = if (selected) tokens.canvas else tokens.inkPrimary,
-                    )
-                    if (count > 0 && unreadBadgeStyle != UnreadBadgeStyle.HIDDEN) {
-                        if (unreadBadgeStyle == UnreadBadgeStyle.DOT_ONLY) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(tokens.semanticRed),
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(tokens.semanticRed)
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = if (count > 99) "99+" else count.toString(),
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                    color = Color.White,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Restrained polling status line
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onTogglePolling)
-                .padding(horizontal = tokens.gutter, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(
-                    imageVector = if (pollingEnabled) {
-                        Icons.Rounded.NotificationsActive
-                    } else {
-                        Icons.Rounded.NotificationsOff
-                    },
-                    contentDescription = null,
-                    tint = if (pollingEnabled) tokens.inkPrimary else tokens.inkSecondary,
-                    modifier = Modifier.size(15.dp),
-                )
-                Text(
-                    text = if (pollingEnabled) {
-                        "后台提醒 · 每 $pollingIntervalMinutes 分钟"
-                    } else {
-                        "后台提醒已暂停（点此开启）"
-                    },
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = tokens.inkSecondary,
-                )
-            }
-            val filteredInteractCount =
-                (if (UnreadBadgeCategory.COMMENT.key in enabledBadgeCategories) unreadSummary.cmt else 0) +
-                    (if (UnreadBadgeCategory.MENTION.key in enabledBadgeCategories) unreadSummary.mentionStatus + unreadSummary.mentionCmt else 0) +
-                    (if (UnreadBadgeCategory.LIKE.key in enabledBadgeCategories) unreadSummary.attitude else 0) +
-                    (if (UnreadBadgeCategory.FOLLOWER.key in enabledBadgeCategories) unreadSummary.follower else 0)
-            if (filteredInteractCount > 0 && unreadBadgeStyle == UnreadBadgeStyle.NUMBER_AND_DOT) {
-                Text(
-                    text = "未读 $filteredInteractCount",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        fontFeatureSettings = "tnum",
-                    ),
-                    color = tokens.semanticRed,
-                )
-            }
-        }
-        FolioHairlineDivider()
-
         FolioStateContainer(
             state = feed.loadState,
             errorMessage = feed.errorMessage,
@@ -284,6 +364,15 @@ fun MessageCenterContent(
                 isRefreshing = feed.isRefreshing,
                 onRefresh = onRefresh,
                 modifier = Modifier.fillMaxSize(),
+                indicator = {
+                    PullToRefreshDefaults.Indicator(
+                        state = pullRefreshState,
+                        isRefreshing = feed.isRefreshing,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = topInsetExtra),
+                    )
+                },
             ) {
                 val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 LazyColumn(
@@ -292,21 +381,40 @@ fun MessageCenterContent(
                         .fillMaxSize()
                         .background(tokens.canvas),
                     contentPadding = PaddingValues(
+                        top = topInsetExtra,
                         bottom = bottomInsetExtra + navBarBottom,
                     ),
                 ) {
-                    items(feed.items, key = { it.id }) { item ->
-                        MessageNoticeRow(
-                            item = item,
-                            onOpenTarget = { onNoticeOpenTarget(item) },
-                            onReply = { onReplyNotice(item) },
-                            onToggleFollow = { onToggleFollowNoticeUser(item) },
-                            onUserClick = onUserClick,
-                            onMentionClick = onMentionClick,
-                            onTopicClick = onTopicClick,
-                            onLinkClick = onLinkClick,
-                            onMediaClick = onMediaClick,
-                        )
+                    items(
+                        items = feed.items,
+                        key = { it.id },
+                        contentType = { it.category },
+                    ) { item ->
+                        when (item.category) {
+                            MessageCategory.LIKES -> CompactLikeNoticeRow(
+                                item = item,
+                                onOpenTarget = { onNoticeOpenTarget(item) },
+                                onUserClick = onUserClick,
+                                onMediaClick = onMediaClick,
+                            )
+
+                            MessageCategory.NEW_FOLLOWERS -> CompactFollowerNoticeRow(
+                                item = item,
+                                onToggleFollow = { onToggleFollowNoticeUser(item) },
+                                onUserClick = onUserClick,
+                            )
+
+                            else -> CommentOrMentionNoticeRow(
+                                item = item,
+                                onOpenTarget = { onNoticeOpenTarget(item) },
+                                onReply = { onReplyNotice(item) },
+                                onUserClick = onUserClick,
+                                onMentionClick = onMentionClick,
+                                onTopicClick = onTopicClick,
+                                onLinkClick = onLinkClick,
+                                onMediaClick = onMediaClick,
+                            )
+                        }
                     }
                     if (feed.isLoadingMore) {
                         item(key = "msg_loading_more") {
@@ -331,11 +439,10 @@ fun MessageCenterContent(
 }
 
 @Composable
-private fun MessageNoticeRow(
+private fun CommentOrMentionNoticeRow(
     item: MessageNoticeItem,
     onOpenTarget: () -> Unit,
     onReply: () -> Unit,
-    onToggleFollow: () -> Unit,
     onUserClick: (WeiboUser) -> Unit,
     onMentionClick: (String) -> Unit,
     onTopicClick: (String) -> Unit,
@@ -344,46 +451,52 @@ private fun MessageNoticeRow(
 ) {
     val tokens = FolioDesign.tokens
     val timeText = WeiboTimeFormatter.displayTime(item.createdAtEpochMs, item.createdAt)
+    val actionLabel = resolveNoticeActionLabel(item)
+    val subtitle = if (timeText.isNotBlank()) "$actionLabel · $timeText" else actionLabel
+    val canReply = (
+        item.category == MessageCategory.RECEIVED_COMMENT ||
+            item.category == MessageCategory.AT_COMMENT
+        ) && (item.targetStatus?.mid ?: item.targetMid).isNullOrBlank().not()
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(tokens.canvas)
-            .clickable {
-                if (item.category == MessageCategory.NEW_FOLLOWERS) {
-                    onUserClick(item.user)
-                } else {
-                    onOpenTarget()
-                }
-            },
+            .clickable(onClick = onOpenTarget),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = tokens.gutter, vertical = 18.dp),
+                .padding(horizontal = tokens.gutter, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(11.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 NoticeAvatar(
                     user = item.user,
+                    size = 40.dp,
                     modifier = Modifier.clickable { onUserClick(item.user) },
                 )
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterStart,
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onUserClick(item.user) },
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
                 ) {
                     Row(
-                        modifier = Modifier.clickable { onUserClick(item.user) },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
                             text = item.user.screenName,
-                            style = MaterialTheme.typography.titleSmall,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
                             color = tokens.inkPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -394,67 +507,49 @@ private fun MessageNoticeRow(
                                 imageVector = Icons.Rounded.Verified,
                                 contentDescription = "认证用户",
                                 tint = tokens.searchBlue,
-                                modifier = Modifier.size(14.dp),
+                                modifier = Modifier.size(13.dp),
                             )
                         }
                     }
-                }
-
-                if (timeText.isNotBlank()) {
                     Text(
-                        text = timeText,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 12.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
                         color = tokens.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
 
-                when (item.category) {
-                    MessageCategory.NEW_FOLLOWERS -> {
-                        FolioTactilePillButton(
-                            text = when {
-                                item.isFollowing && item.followMe -> "互相关注"
-                                item.isFollowing -> "已关注"
-                                else -> "回关"
-                            },
-                            leadingIcon = if (!item.isFollowing) Icons.Rounded.PersonAdd else null,
-                            accent = !item.isFollowing,
-                            height = 30.dp,
-                            onClick = onToggleFollow,
-                        )
-                    }
-                    MessageCategory.AT_COMMENT,
-                    MessageCategory.RECEIVED_COMMENT,
-                    -> {
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable(onClick = onReply)
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.ChatBubbleOutline,
-                                contentDescription = "回复",
-                                tint = tokens.inkSecondary,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Text(
-                                text = "回复",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = tokens.inkSecondary,
-                            )
-                        }
-                    }
-                    MessageCategory.LIKES -> {
+                if (canReply) {
+                    Row(
+                        modifier = Modifier
+                            .height(30.dp)
+                            .clip(CircleShape)
+                            .background(tokens.surface)
+                            .border(0.75.dp, tokens.hairline, CircleShape)
+                            .clickable(onClick = onReply)
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.ThumbUp,
-                            contentDescription = "赞",
-                            tint = tokens.accent,
-                            modifier = Modifier.size(16.dp),
+                            imageVector = Icons.Outlined.ChatBubbleOutline,
+                            contentDescription = "回复",
+                            tint = tokens.inkPrimary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "回复",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = tokens.inkPrimary,
                         )
                     }
-                    else -> Unit
                 }
             }
 
@@ -462,7 +557,10 @@ private fun MessageNoticeRow(
                 WeiboRichText(
                     text = item.textPlain,
                     links = item.links,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 14.5.sp,
+                        lineHeight = 21.5.sp,
+                    ),
                     color = tokens.inkPrimary,
                     maxLines = 4,
                     overflow = TextOverflow.Ellipsis,
@@ -475,13 +573,31 @@ private fun MessageNoticeRow(
             }
 
             if (item.replySnippet.isNotBlank() && item.replySnippet != item.textPlain) {
-                Text(
-                    text = item.replySnippet,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = tokens.inkSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(2.5.dp)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(tokens.hairlineStrong),
+                    )
+                    Text(
+                        text = item.replySnippet,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                        ),
+                        color = tokens.inkSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(vertical = 1.dp),
+                    )
+                }
             }
 
             val target = item.targetStatus
@@ -492,6 +608,221 @@ private fun MessageNoticeRow(
                     onClick = onOpenTarget,
                 )
             }
+        }
+        FolioHairlineDivider(modifier = Modifier.padding(horizontal = tokens.gutter))
+    }
+}
+
+@Composable
+private fun CompactLikeNoticeRow(
+    item: MessageNoticeItem,
+    onOpenTarget: () -> Unit,
+    onUserClick: (WeiboUser) -> Unit,
+    onMediaClick: (List<WeiboMediaItem>, Int) -> Unit,
+) {
+    val tokens = FolioDesign.tokens
+    val timeText = WeiboTimeFormatter.displayTime(item.createdAtEpochMs, item.createdAt)
+    val actionLabel = resolveNoticeActionLabel(item)
+    val snippet = item.replySnippet
+        .ifBlank { item.targetStatus?.textPlain.orEmpty() }
+        .ifBlank { item.textPlain }
+    val targetMedia = item.targetStatus?.let { st ->
+        st.mediaItems.ifEmpty { st.retweetedStatus?.mediaItems.orEmpty() }
+    }.orEmpty()
+    val thumb = targetMedia.firstOrNull()?.thumbnailUrl
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(tokens.canvas)
+            .clickable(onClick = onOpenTarget),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = tokens.gutter, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clickable { onUserClick(item.user) },
+            ) {
+                NoticeAvatar(
+                    user = item.user,
+                    size = 40.dp,
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(17.dp)
+                        .clip(CircleShape)
+                        .background(tokens.accent)
+                        .border(2.dp, tokens.canvas, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Favorite,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(9.dp),
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = item.user.screenName,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = tokens.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (item.user.verified) {
+                        Icon(
+                            imageVector = Icons.Rounded.Verified,
+                            contentDescription = "认证用户",
+                            tint = tokens.searchBlue,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                    Text(
+                        text = actionLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                        color = tokens.inkSecondary,
+                        maxLines = 1,
+                    )
+                }
+                if (snippet.isNotBlank()) {
+                    Text(
+                        text = snippet,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 12.sp,
+                            lineHeight = 16.5.sp,
+                        ),
+                        color = tokens.inkSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (timeText.isNotBlank()) {
+                    Text(
+                        text = timeText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = tokens.inkSecondary.copy(alpha = 0.78f),
+                        modifier = Modifier.padding(top = 1.dp),
+                    )
+                }
+            }
+
+            if (!thumb.isNullOrBlank()) {
+                AsyncImage(
+                    model = thumb,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(tokens.surfacePressed)
+                        .border(0.75.dp, tokens.hairline, RoundedCornerShape(10.dp))
+                        .clickable { onMediaClick(targetMedia, 0) },
+                )
+            }
+        }
+        FolioHairlineDivider(modifier = Modifier.padding(horizontal = tokens.gutter))
+    }
+}
+
+@Composable
+private fun CompactFollowerNoticeRow(
+    item: MessageNoticeItem,
+    onToggleFollow: () -> Unit,
+    onUserClick: (WeiboUser) -> Unit,
+) {
+    val tokens = FolioDesign.tokens
+    val bio = item.user.description.ifBlank { item.textPlain.ifBlank { "关注了你" } }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(tokens.canvas)
+            .clickable { onUserClick(item.user) },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = tokens.gutter, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            NoticeAvatar(
+                user = item.user,
+                size = 44.dp,
+            )
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = item.user.screenName,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = tokens.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (item.user.verified) {
+                        Icon(
+                            imageVector = Icons.Rounded.Verified,
+                            contentDescription = "认证用户",
+                            tint = tokens.searchBlue,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = bio,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                    color = tokens.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            FolioTactilePillButton(
+                text = when {
+                    item.isFollowing && item.followMe -> "互相关注"
+                    item.isFollowing -> "已关注"
+                    else -> "回关"
+                },
+                leadingIcon = if (!item.isFollowing) Icons.Rounded.PersonAdd else null,
+                accent = !item.isFollowing,
+                height = 30.dp,
+                onClick = onToggleFollow,
+            )
         }
         FolioHairlineDivider(modifier = Modifier.padding(horizontal = tokens.gutter))
     }
@@ -512,7 +843,7 @@ private fun CompactTargetStatusPreview(
                 backgroundColor = tokens.surface,
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -524,10 +855,10 @@ private fun CompactTargetStatusPreview(
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(46.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(9.dp))
                     .background(tokens.surfacePressed)
-                    .border(0.75.dp, tokens.hairline, RoundedCornerShape(10.dp))
+                    .border(0.75.dp, tokens.hairline, RoundedCornerShape(9.dp))
                     .then(
                         if (targetMedia.isNotEmpty()) {
                             Modifier.clickable { onOpenThumbnail(targetMedia) }
@@ -537,17 +868,23 @@ private fun CompactTargetStatusPreview(
                     ),
             )
         }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = "@${status.user.screenName}",
-                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
                 color = tokens.inkPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = status.textPlain.ifBlank { "查看原微博内容" },
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 12.sp,
+                    lineHeight = 16.5.sp,
+                ),
                 color = tokens.inkSecondary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -559,12 +896,13 @@ private fun CompactTargetStatusPreview(
 @Composable
 private fun NoticeAvatar(
     user: WeiboUser,
+    size: Dp = 40.dp,
     modifier: Modifier = Modifier,
 ) {
     val tokens = FolioDesign.tokens
     Box(
         modifier = modifier
-            .size(40.dp)
+            .size(size)
             .clip(CircleShape)
             .background(tokens.surface)
             .border(0.75.dp, tokens.hairline, CircleShape),

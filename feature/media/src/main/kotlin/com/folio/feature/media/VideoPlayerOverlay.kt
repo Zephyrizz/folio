@@ -214,6 +214,7 @@ fun VideoPlayerOverlay(
     var closeStartScale by remember(videoKey) { mutableFloatStateOf(1f) }
     var closeStartTx by remember(videoKey) { mutableFloatStateOf(0f) }
     var closeStartCornerDp by remember(videoKey) { mutableFloatStateOf(0f) }
+    var closeStartShowControls by remember(videoKey) { mutableStateOf(true) }
     var openSourceBounds by remember(videoKey) { mutableStateOf<MediaSourceBounds?>(null) }
     var closeStartBounds by remember(videoKey) { mutableStateOf<MediaSourceBounds?>(null) }
     var closeTargetBounds by remember(videoKey) { mutableStateOf<MediaSourceBounds?>(null) }
@@ -713,6 +714,7 @@ fun VideoPlayerOverlay(
         startCornerDp: Float = 0f,
     ) {
         if (transitionPhase == VideoTransitionPhase.CLOSING) return
+        closeStartShowControls = showControls
         showControls = false
         showSpeedMenu = false
         showQualityMenu = false
@@ -767,6 +769,20 @@ fun VideoPlayerOverlay(
         if (skipOpenTransition) {
             transitionPhase = VideoTransitionPhase.OPEN
             openProgress.snapTo(1f)
+            val canHideSourceCell = !isInPipMode && !isLandscape && viewportWidthPx > 0f && viewportHeightPx > 0f
+            if (canHideSourceCell) {
+                val found = registry?.lookupVisibleBounds(
+                    key = videoKey,
+                    viewportWidthPx = viewportWidthPx,
+                    viewportHeightPx = viewportHeightPx,
+                    rootOffsetX = rootOffset.x,
+                    rootOffsetY = rootOffset.y,
+                )
+                if (found != null) {
+                    openSourceBounds = found
+                    registry?.hiddenKey = videoKey
+                }
+            }
             return@LaunchedEffect
         }
         val canSharedOpen = !isInPipMode && !isLandscape && viewportWidthPx > 0f && viewportHeightPx > 0f
@@ -869,7 +885,7 @@ fun VideoPlayerOverlay(
             isDraggingPredictiveBack = false
             livePredictiveProgress = 0f
             recentCancelledBackProgress = 0f
-            if (p > 0.01f && !isLandscape) {
+            if (p > 0.01f) {
                 val scale = 1f - 0.16f * p
                 val dir = if (fromRight) -1f else 1f
                 val tx = dir * viewportWidthPx * 0.06f * p
@@ -1227,29 +1243,57 @@ fun VideoPlayerOverlay(
                 ExternalSubtitleLoader.activeSubtitleText(activeSubtitleCues, currentPosMs)
             }
         }
-        if (!activeCueText.isNullOrBlank() && transitionPhase == VideoTransitionPhase.OPEN) {
+        val subtitleTransform = computeVideoSubtitleLayerTransform(
+            isOpening = transitionPhase == VideoTransitionPhase.OPENING,
+            isClosing = transitionPhase == VideoTransitionPhase.CLOSING,
+            isSharedClose = sharedClosing,
+            isInPipMode = isInPipMode,
+            predictiveProgress = predP,
+            predictiveSwipeFromRight = predictiveSwipeFromRight,
+            viewportWidthPx = widthPx,
+            closeProgress = closeProgress.value,
+            closeStartScale = closeStartScale,
+            closeStartTx = closeStartTx,
+        )
+        if (!activeCueText.isNullOrBlank() && subtitleTransform.visible) {
+            val controlsVisibleForSubtitle = if (transitionPhase == VideoTransitionPhase.CLOSING) {
+                closeStartShowControls
+            } else {
+                showControls
+            }
             val subtitleBottomPadding = when {
                 isInPipMode -> 10.dp
-                showControls -> 128.dp
+                controlsVisibleForSubtitle -> 128.dp
                 else -> 32.dp
             }
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = Color.Black.copy(alpha = 0.68f),
+            Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = subtitleBottomPadding),
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = subtitleTransform.scale
+                        scaleY = subtitleTransform.scale
+                        translationX = subtitleTransform.translationX
+                        alpha = subtitleTransform.alpha
+                    },
             ) {
-                Text(
-                    text = activeCueText,
-                    color = Color.White,
-                    fontSize = if (isInPipMode) 11.sp else 15.sp,
-                    lineHeight = if (isInPipMode) 14.sp else 20.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color.Black.copy(alpha = 0.68f),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = subtitleBottomPadding),
+                ) {
+                    Text(
+                        text = activeCueText,
+                        color = Color.White,
+                        fontSize = if (isInPipMode) 11.sp else 15.sp,
+                        lineHeight = if (isInPipMode) 14.sp else 20.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
             }
         }
 
