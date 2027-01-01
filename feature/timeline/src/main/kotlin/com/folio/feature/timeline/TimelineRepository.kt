@@ -261,6 +261,9 @@ class TimelineRepository(
     suspend fun fetchUnreadCounts(): NetworkResult<UnreadCountSummary> =
         networkClient.fetchUnreadCounts()
 
+    suspend fun clearMessageRemindCount(type: String): NetworkResult<Unit> =
+        networkClient.clearMessageRemindCount(type)
+
     suspend fun searchStatuses(keyword: String, page: Int = 1): NetworkResult<TimelinePageResult> =
         networkClient.searchStatuses(keyword = keyword, page = page)
 

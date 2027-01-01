@@ -121,6 +121,7 @@ import com.folio.core.ui.FolioMotion
 import com.folio.core.ui.FolioHairlineDivider
 import com.folio.core.ui.FolioStateContainer
 import com.folio.core.ui.FolioTactilePillButton
+import com.folio.core.ui.FolioUnfollowConfirmDialog
 import com.folio.core.ui.LocalMediaTransitionRegistry
 import com.folio.core.ui.LocalPageIsForeground
 import com.folio.core.ui.WeiboStatusCard
@@ -161,6 +162,7 @@ fun UserProfileScreen(
     val haptics = rememberFolioHaptics()
     var menuExpanded by remember { mutableStateOf(false) }
     var filterMenuExpanded by remember { mutableStateOf(false) }
+    var pendingUnfollowUser by remember { mutableStateOf<WeiboUser?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.toast.collect { msg ->
@@ -303,7 +305,13 @@ fun UserProfileScreen(
                         error = state.profileError,
                         isSelf = state.isSelf,
                         onRetry = viewModel::loadProfileAndFeed,
-                        onToggleFollow = viewModel::toggleFollow,
+                        onToggleFollow = {
+                            if (profile != null && profile.following) {
+                                pendingUnfollowUser = profile.user
+                            } else {
+                                viewModel.toggleFollow()
+                            }
+                        },
                         onOpenDirectMessage = onOpenDirectMessage,
                         onOpenFollowing = { viewModel.openRelationSheet(followers = false) },
                         onOpenFollowers = { viewModel.openRelationSheet(followers = true) },
@@ -897,6 +905,19 @@ fun UserProfileScreen(
             },
             onRemoveFollower = viewModel::removeFollowerFromList,
             onDismiss = viewModel::closeRelationSheet,
+        )
+    }
+
+    pendingUnfollowUser?.let { targetUser ->
+        FolioUnfollowConfirmDialog(
+            screenName = targetUser.screenName,
+            onConfirm = {
+                pendingUnfollowUser = null
+                if (state.profile?.following == true) {
+                    viewModel.toggleFollow()
+                }
+            },
+            onDismiss = { pendingUnfollowUser = null },
         )
     }
 

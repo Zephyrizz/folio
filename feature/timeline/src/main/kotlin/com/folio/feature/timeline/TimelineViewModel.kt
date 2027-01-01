@@ -492,6 +492,20 @@ class TimelineViewModel(
         }
     }
 
+    private fun markFollowersSeenIfNeeded(triggerUnreadRefreshAfter: Boolean = false) {
+        val hadFollowerUnread = _uiState.value.unreadSummary.follower > 0
+        if (!hadFollowerUnread) return
+        _uiState.update { state ->
+            state.copy(unreadSummary = state.unreadSummary.copy(follower = 0))
+        }
+        viewModelScope.launch {
+            timelineRepository.clearMessageRemindCount("follower")
+            if (triggerUnreadRefreshAfter) {
+                refreshUnreadCounts(allowLocalLikeProbe = true)
+            }
+        }
+    }
+
     fun refreshUnreadCounts(allowLocalLikeProbe: Boolean = true) {
         if (_uiState.value.activeAccount == null && !networkClient.sessionStore.snapshot.value.loggedIn) return
         lastUnreadRefreshAtMs = System.currentTimeMillis()
@@ -632,6 +646,8 @@ class TimelineViewModel(
                 )
             } else if (dest.category == MessageCategory.LIKES) {
                 markLikesSeen(cachedItems)
+            } else if (dest.category == MessageCategory.NEW_FOLLOWERS) {
+                markFollowersSeenIfNeeded()
             }
         }
     }
@@ -757,6 +773,8 @@ class TimelineViewModel(
             refreshMessageTab(showRefreshSpinner = false, category = category)
         } else if (category == MessageCategory.LIKES) {
             markLikesSeen(existingFeed.items)
+        } else if (category == MessageCategory.NEW_FOLLOWERS) {
+            markFollowersSeenIfNeeded()
         }
     }
 
@@ -943,8 +961,19 @@ class TimelineViewModel(
             }
             return
         }
-        refreshUnreadCounts()
+        val remindClearType = explicitRemindClearTypeFor(requestCategory)
+        val shouldClearFollowerBeforeRefresh = remindClearType == "follower" && _uiState.value.unreadSummary.follower > 0
+        if (shouldClearFollowerBeforeRefresh) {
+            _uiState.update { state ->
+                state.copy(unreadSummary = state.unreadSummary.copy(follower = 0))
+            }
+        } else {
+            refreshUnreadCounts()
+        }
         viewModelScope.launch {
+            if (shouldClearFollowerBeforeRefresh && remindClearType != null) {
+                timelineRepository.clearMessageRemindCount(remindClearType)
+            }
             _uiState.update { state ->
                 val currentFeed = state.messageNoticeFeeds[requestCategory] ?: MessageNoticeFeedUiState()
                 val hasNoticeContent = currentFeed.items.isNotEmpty()
@@ -2369,6 +2398,8 @@ class TimelineViewModel(
                 refreshMessageTab(showRefreshSpinner = false, category = smartCategory)
             } else if (smartCategory == MessageCategory.LIKES) {
                 markLikesSeen(cachedItems)
+            } else if (smartCategory == MessageCategory.NEW_FOLLOWERS) {
+                markFollowersSeenIfNeeded()
             }
         }
     }

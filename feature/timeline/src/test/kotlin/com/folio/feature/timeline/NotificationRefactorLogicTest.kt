@@ -258,4 +258,14 @@ class NotificationRefactorLogicTest {
         assertEquals(MessageCategory.LIKES, idle.category)
         assertFalse(idle.hasTargetUnread)
     }
+
+    @Test
+    fun `explicitRemindClearTypeFor returns follower only for NEW_FOLLOWERS`() {
+        assertEquals("follower", explicitRemindClearTypeFor(MessageCategory.NEW_FOLLOWERS))
+        assertEquals(null, explicitRemindClearTypeFor(MessageCategory.RECEIVED_COMMENT))
+        assertEquals(null, explicitRemindClearTypeFor(MessageCategory.SENT_COMMENT))
+        assertEquals(null, explicitRemindClearTypeFor(MessageCategory.AT_STATUS))
+        assertEquals(null, explicitRemindClearTypeFor(MessageCategory.AT_COMMENT))
+        assertEquals(null, explicitRemindClearTypeFor(MessageCategory.LIKES))
+    }
 }

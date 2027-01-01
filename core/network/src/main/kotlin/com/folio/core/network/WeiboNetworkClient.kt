@@ -2002,6 +2002,17 @@ class WeiboNetworkClient(
         )
     }
 
+    suspend fun clearMessageRemindCount(type: String): NetworkResult<Unit> {
+        val cleanType = type.trim()
+        if (cleanType.isEmpty()) return NetworkResult.Success(Unit, "")
+        return executeGuarded(
+            allowRiskRetry = false,
+            notifyOnExpired = false,
+            call = { webAjaxApi.clearRemindUnread(type = cleanType, value = 0) },
+            parser = { _, _ -> Unit },
+        )
+    }
+
     suspend fun deleteDmConversation(
         peerUid: String,
         isStranger: Boolean = false,
@@ -2449,9 +2460,15 @@ class WeiboNetworkClient(
                 MappedWeiboError("INVALID_UID", "无效用户ID", WeiboErrorCategory.API_ERROR),
             )
         }
-        val body = buildFollowUserPayload(cleanUid, follow).toRequestBody(jsonMediaType)
         val ajaxRes = executeGuarded(
-            call = { if (follow) webAjaxApi.followUser(body) else webAjaxApi.unfollowUser(body) },
+            call = {
+                if (follow) {
+                    val body = buildFollowUserPayload(cleanUid, true).toRequestBody(jsonMediaType)
+                    webAjaxApi.followUser(body)
+                } else {
+                    webAjaxApi.unfollowUser(uid = cleanUid)
+                }
+            },
             parser = { _, _ -> follow },
         )
         if (ajaxRes is NetworkResult.Success) return ajaxRes

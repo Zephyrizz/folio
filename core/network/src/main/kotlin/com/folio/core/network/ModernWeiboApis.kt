@@ -509,6 +509,13 @@ interface WeiboWebAjaxApi {
     @GET("ajax/message/unread")
     suspend fun getUnreadCount(): Response<ResponseBody>
 
+    @FormUrlEncoded
+    @POST("ajax/message/remind")
+    suspend fun clearRemindUnread(
+        @Field("type") type: String,
+        @Field("value") value: Int = 0,
+    ): Response<ResponseBody>
+
     @GET("ajax/profile/info")
     suspend fun getProfileInfoByName(
         @Query("screen_name") screenName: String,
@@ -551,9 +558,10 @@ interface WeiboWebAjaxApi {
         @Body body: RequestBody,
     ): Response<ResponseBody>
 
-    @POST("ajax/friendships/destroy")
+    @FormUrlEncoded
+    @POST("ajax/friendships/destory")
     suspend fun unfollowUser(
-        @Body body: RequestBody,
+        @Field("uid") uid: String,
     ): Response<ResponseBody>
 
     @POST("ajax/friendships/remarkUpdate")

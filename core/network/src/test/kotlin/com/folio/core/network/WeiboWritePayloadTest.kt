@@ -29,6 +29,21 @@ class WeiboWritePayloadTest {
     }
 
     @Test
+    fun `web ajax unfollowUser targets destory endpoint with form encoded uid`() {
+        val method = WeiboWebAjaxApi::class.java.getDeclaredMethod(
+            "unfollowUser",
+            String::class.java,
+            kotlin.coroutines.Continuation::class.java,
+        )
+        val post = method.getAnnotation(retrofit2.http.POST::class.java)
+        val formUrlEncoded = method.getAnnotation(retrofit2.http.FormUrlEncoded::class.java)
+        val field = method.parameterAnnotations[0].filterIsInstance<retrofit2.http.Field>().firstOrNull()
+        assertEquals("ajax/friendships/destory", post?.value)
+        assertTrue(formUrlEncoded != null)
+        assertEquals("uid", field?.value)
+    }
+
+    @Test
     fun `strips author weibo video suffix text from video status`() {
         val rawJson = """
             {

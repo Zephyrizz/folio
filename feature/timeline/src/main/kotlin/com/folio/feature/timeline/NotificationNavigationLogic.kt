@@ -196,6 +196,9 @@ fun resolveNoticeActionLabel(item: MessageNoticeItem): String = when (item.categ
     MessageCategory.NEW_FOLLOWERS -> "关注了你"
 }
 
+fun explicitRemindClearTypeFor(category: MessageCategory): String? =
+    if (category == MessageCategory.NEW_FOLLOWERS) "follower" else null
+
 fun updateCategoryFeedMap(
     feeds: Map<MessageCategory, MessageNoticeFeedUiState>,
     targetCategory: MessageCategory,

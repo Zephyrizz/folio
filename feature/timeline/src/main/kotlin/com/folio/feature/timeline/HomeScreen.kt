@@ -147,6 +147,7 @@ import com.folio.core.database.UnreadBadgeCategory
 import com.folio.core.database.UnreadBadgeStyle
 import com.folio.core.network.HotSearchItem
 import com.folio.core.network.MessageCategory
+import com.folio.core.network.MessageNoticeItem
 import com.folio.core.network.TimelineGroup
 import com.folio.core.network.WeiboComment
 import com.folio.core.network.WeiboMediaItem
@@ -162,6 +163,7 @@ import com.folio.core.ui.FolioMotion
 import com.folio.core.ui.FolioPageStyle
 import com.folio.core.ui.FolioPredictiveStack
 import com.folio.core.ui.FolioStateContainer
+import com.folio.core.ui.FolioUnfollowConfirmDialog
 import com.folio.core.ui.LocalPredictiveBackEnabled
 import com.folio.core.ui.WeiboStatusCard
 import com.folio.core.ui.computePopoverMotionFrame
@@ -303,6 +305,7 @@ fun HomeScreen(
     var lastFeedSubTab by remember { mutableStateOf(HomeTab.WEIBO) }
     var groupPopoverOpen by remember { mutableStateOf(false) }
     var noticePopoverTab by remember { mutableStateOf<NotificationPrimaryTab?>(null) }
+    var pendingUnfollowNotice by remember { mutableStateOf<MessageNoticeItem?>(null) }
 
     // Keep track of external tab switches (e.g. folio://messages deep link)
     LaunchedEffect(state.selectedTab) {
@@ -980,7 +983,13 @@ fun HomeScreen(
                                                             haptics.tick()
                                                             viewModel.openInlineNoticeReply(notice)
                                                         },
-                                                        onToggleFollowNoticeUser = viewModel::toggleFollowFromNotice,
+                                                        onToggleFollowNoticeUser = { notice ->
+                                                            if (notice.isFollowing) {
+                                                                pendingUnfollowNotice = notice
+                                                            } else {
+                                                                viewModel.toggleFollowFromNotice(notice)
+                                                            }
+                                                        },
                                                         onUserClick = { u -> onOpenUserProfile(u.uid, u.screenName, u) },
                                                         onMentionClick = { nick -> onOpenUserProfile(null, nick, null) },
                                                         onTopicClick = { topic -> onOpenSearch("#$topic#") },
@@ -1733,6 +1742,17 @@ fun HomeScreen(
                     onOpenGroupManager()
                 },
                 onDismiss = { viewModel.setGroupPickerVisible(false) },
+            )
+        }
+
+        pendingUnfollowNotice?.let { notice ->
+            FolioUnfollowConfirmDialog(
+                screenName = notice.user.screenName,
+                onConfirm = {
+                    pendingUnfollowNotice = null
+                    viewModel.toggleFollowFromNotice(notice)
+                },
+                onDismiss = { pendingUnfollowNotice = null },
             )
         }
 
